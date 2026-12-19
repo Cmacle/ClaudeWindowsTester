@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "cwt-ui-tester",
-      "source": "./plugin",
+      "source": "./plugins/cwt-ui-tester",
       "description": "By Cmacle: a skill for testing Win32 desktop apps under Wine with screenshots, clicks and keystrokes.",
       "relevance": {
         "topic": "Win32 desktop UI",

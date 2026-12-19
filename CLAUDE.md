@@ -37,12 +37,12 @@ docs public-safe (no personal or private-project details), and never commit Wine
 Microsoft's theme files, fonts or logos.
 
 The repo root is a Claude Code marketplace (`.claude-plugin/marketplace.json`). The plugin it
-lists is `plugin/` (`plugin/.claude-plugin/plugin.json`, `plugin/skills/desktop-ui-testing/SKILL.md`).
-Keep `plugin/` to Markdown, JSON and PNG only, with commands inside fenced code blocks: Anthropic's
+lists is `plugins/cwt-ui-tester/` (`plugins/cwt-ui-tester/.claude-plugin/plugin.json`, `plugins/cwt-ui-tester/skills/desktop-ui-testing/SKILL.md`).
+Keep `plugins/cwt-ui-tester/` to Markdown, JSON and PNG only, with commands inside fenced code blocks: Anthropic's
 directory refuses scripts, programs and CLAUDE.md files from unverified organizations. When
 commands or setup steps change, update that SKILL.md, bump `version` in plugin.json, and run
-`npx -y @anthropic-ai/claude-code plugin validate plugin --profile directory` and
-`npx -y @anthropic-ai/claude-code plugin validate .`. Submit the `plugin` folder.
+`npx -y @anthropic-ai/claude-code plugin validate plugins/cwt-ui-tester --profile directory` and
+`npx -y @anthropic-ai/claude-code plugin validate .`. Submit the `plugins/cwt-ui-tester` folder.
 
 Maintainers: `scripts/collect_traffic.py` accumulates GitHub traffic (clones/views, which
 GitHub keeps for only 14 days) into CSVs on the `traffic-stats` branch. A weekly scheduled run

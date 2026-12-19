@@ -67,9 +67,9 @@ The repository is also a Claude Code plugin marketplace. The plugin adds a
 ```
 
 (On Claude Code 2.1.275 or later, one step: `/plugin install cwt-ui-tester --marketplace Cmacle/claudewindowstester`.)
-The plugin lives in `plugin/` and contains only the skill (Markdown, JSON and an icon). It
+The plugin lives in `plugins/cwt-ui-tester/` and contains only the skill (Markdown, JSON and an icon). It
 doesn't install cwt; you install a pinned, verified version yourself first, following
-[plugin/README.md](plugin/README.md).
+[plugins/cwt-ui-tester/README.md](plugins/cwt-ui-tester/README.md).
 
 One-shot form:
 
