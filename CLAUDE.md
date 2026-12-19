@@ -35,3 +35,8 @@ maps each one: winlist, theme generator, taskbar, hook DLL, dwmapi shim, composi
 `cwt selftest` after any change and check `examples/controls.cpp` under both looks. Keep the
 docs public-safe (no personal or private-project details), and never commit Wine's or
 Microsoft's theme files, fonts or logos.
+
+The repo is also a Claude Code plugin and marketplace (`.claude-plugin/plugin.json`,
+`.claude-plugin/marketplace.json`, `skills/windows-ui-testing/SKILL.md`). When commands or
+setup steps change, update that SKILL.md too, bump `version` in plugin.json, and run
+`npx -y @anthropic-ai/claude-code plugin validate . --profile directory`.

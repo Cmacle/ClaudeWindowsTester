@@ -1,0 +1,22 @@
+{
+  "name": "windows-ui-tester",
+  "displayName": "Windows UI Tester (cwt)",
+  "version": "1.0.0",
+  "description": "See and drive native Windows apps from a Linux sandbox: runs Win32 .exe files under Wine on a headless display with a Windows 11 look, with clicks, typing, screenshots and frame sheets.",
+  "author": {
+    "name": "Cmacle",
+    "url": "https://github.com/Cmacle"
+  },
+  "homepage": "https://github.com/Cmacle/ClaudeWindowsTester",
+  "repository": "https://github.com/Cmacle/ClaudeWindowsTester",
+  "keywords": [
+    "windows",
+    "win32",
+    "wine",
+    "gui-testing",
+    "screenshots",
+    "mingw",
+    "headless"
+  ],
+  "icon": "./.claude-plugin/icon.png"
+}

@@ -56,6 +56,20 @@ cwt key ctrl+s
 cwt stop
 ```
 
+### As a Claude Code plugin
+
+The repository is also a Claude Code plugin marketplace. The plugin adds a
+`windows-ui-testing` skill that Claude loads when it works on Windows desktop UI:
+
+```
+/plugin marketplace add Cmacle/ClaudeWindowsTester
+/plugin install windows-ui-tester@cwt
+```
+
+(On Claude Code 2.1.275 or later, one step: `/plugin install windows-ui-tester --marketplace Cmacle/claudewindowstester`.)
+The skill file alone, `skills/windows-ui-testing/SKILL.md`, also works as a claude.ai skill; it
+clones this repository when it needs the tool.
+
 One-shot form:
 
 ```sh
