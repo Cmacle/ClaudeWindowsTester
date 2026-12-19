@@ -1,17 +1,30 @@
 {
   "name": "cwt",
   "description": "ClaudeWindowsTester: Windows UI testing for Claude in Linux sandboxes",
-  "owner": { "name": "Cmacle", "url": "https://github.com/Cmacle" },
+  "owner": {
+    "name": "Cmacle",
+    "url": "https://github.com/Cmacle"
+  },
   "plugins": [
     {
       "name": "windows-ui-tester",
-      "source": "./",
+      "source": "./plugin",
       "description": "Run Win32 .exe files under Wine with a Windows 11 look; click, type and screenshot them.",
       "relevance": {
         "topic": "Windows desktop UI",
         "signals": {
-          "cli": ["x86_64-w64-mingw32-g++", "x86_64-w64-mingw32-gcc", "x86_64-w64-mingw32-windres", "wine", "wine64"],
-          "filesRead": ["**/*.rc", "**/*.vcxproj", "**/*.manifest"]
+          "cli": [
+            "x86_64-w64-mingw32-g++",
+            "x86_64-w64-mingw32-gcc",
+            "x86_64-w64-mingw32-windres",
+            "wine",
+            "wine64"
+          ],
+          "filesRead": [
+            "**/*.rc",
+            "**/*.vcxproj",
+            "**/*.manifest"
+          ]
         }
       }
     }

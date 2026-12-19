@@ -67,8 +67,9 @@ The repository is also a Claude Code plugin marketplace. The plugin adds a
 ```
 
 (On Claude Code 2.1.275 or later, one step: `/plugin install windows-ui-tester --marketplace Cmacle/claudewindowstester`.)
-The skill file alone, `skills/windows-ui-testing/SKILL.md`, also works as a claude.ai skill; it
-clones this repository when it needs the tool.
+The plugin lives in `plugin/` and contains only the skill (Markdown, JSON and an icon). The
+skill fetches this repository when it needs the tool. The skill file on its own,
+`plugin/skills/windows-ui-testing/SKILL.md`, also works as a claude.ai skill.
 
 One-shot form:
 

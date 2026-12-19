@@ -36,10 +36,13 @@ maps each one: winlist, theme generator, taskbar, hook DLL, dwmapi shim, composi
 docs public-safe (no personal or private-project details), and never commit Wine's or
 Microsoft's theme files, fonts or logos.
 
-The repo is also a Claude Code plugin and marketplace (`.claude-plugin/plugin.json`,
-`.claude-plugin/marketplace.json`, `skills/windows-ui-testing/SKILL.md`). When commands or
-setup steps change, update that SKILL.md too, bump `version` in plugin.json, and run
-`npx -y @anthropic-ai/claude-code plugin validate . --profile directory`.
+The repo root is a Claude Code marketplace (`.claude-plugin/marketplace.json`). The plugin it
+lists is `plugin/` (`plugin/.claude-plugin/plugin.json`, `plugin/skills/windows-ui-testing/SKILL.md`).
+Keep `plugin/` to Markdown, JSON and PNG only, with commands inside fenced code blocks: Anthropic's
+directory refuses scripts, programs and CLAUDE.md files from unverified organizations. When
+commands or setup steps change, update that SKILL.md, bump `version` in plugin.json, and run
+`npx -y @anthropic-ai/claude-code plugin validate plugin --profile directory` and
+`npx -y @anthropic-ai/claude-code plugin validate .`. Submit the `plugin` folder.
 
 Maintainers: `scripts/collect_traffic.py` accumulates GitHub traffic (clones/views, which
 GitHub keeps for only 14 days) into CSVs on the `traffic-stats` branch. A weekly scheduled run
