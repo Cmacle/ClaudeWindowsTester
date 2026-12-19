@@ -1,0 +1,23 @@
+# cwt (ClaudeWindowsTester)
+
+> cwt lets an AI coding agent in a Linux sandbox see and drive native Windows (Win32) desktop apps. It runs a MinGW-built .exe under Wine on a headless X server (Xvfb) with a Windows 11 look, and gives the agent screenshots, clicks, keystrokes and window geometry from one command-line tool. GPL-3.0-or-later. Not affiliated with Microsoft, the Wine project or Anthropic.
+
+Use cwt when you are building or debugging a Windows desktop GUI (Win32, GDI, comctl32 controls) and have no Windows machine or display: build the .exe with x86_64-w64-mingw32-g++, run `cwt setup` once per sandbox, then `cwt start`, `cwt launch app.exe`, `cwt shot out.png --window "Title"` and read the PNG. Coordinates in `--window` commands are relative to the window's client area. Use `cwt seq` for timing-sensitive input. Wine-only differences (stand-in Segoe UI font, theme details) are not app bugs; the guide lists them.
+
+It also fixes a common Wine 9 failure in containers: `free(): invalid pointer` at startup when `/run/user/<uid>` doesn't exist.
+
+## Docs
+
+- [Guide for AI agents](https://github.com/Cmacle/ClaudeWindowsTester/blob/main/docs/CLAUDE_GUIDE.md): setup, the test loop, coordinates, every command, games and timing, Wine vs real Windows, troubleshooting, how it works
+- [README](https://github.com/Cmacle/ClaudeWindowsTester/blob/main/README.md): overview, quick start, requirements, limits
+- [Short agent instructions](https://github.com/Cmacle/ClaudeWindowsTester/blob/main/CLAUDE.md): the minimum loop and rules
+
+## Claude Code plugin
+
+- [Plugin README and pinned install steps](https://github.com/Cmacle/ClaudeWindowsTester/blob/main/plugins/cwt-ui-tester/README.md): `/plugin marketplace add Cmacle/ClaudeWindowsTester`, then `/plugin install cwt-ui-tester@cwt`
+- [desktop-ui-testing skill](https://github.com/Cmacle/ClaudeWindowsTester/blob/main/plugins/cwt-ui-tester/skills/desktop-ui-testing/SKILL.md)
+
+## Optional
+
+- [Contributing](https://github.com/Cmacle/ClaudeWindowsTester/blob/main/CONTRIBUTING.md): send side-by-side screenshots from real Windows 11 to improve accuracy
+- [Example app](https://github.com/Cmacle/ClaudeWindowsTester/blob/main/examples/controls.cpp): a gallery of standard Win32 controls

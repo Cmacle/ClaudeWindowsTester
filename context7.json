@@ -1,0 +1,17 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "cwt (ClaudeWindowsTester)",
+  "description": "Lets AI coding agents in a Linux sandbox see and drive Win32 desktop apps: runs .exe files under Wine on a headless display with a Windows 11 look and provides screenshots, clicks, keystrokes and window geometry.",
+  "folders": [],
+  "excludeFolders": ["helpers", "examples", "scripts", ".github"],
+  "excludeFiles": ["LICENSE"],
+  "rules": [
+    "Run `cwt setup` once in each new sandbox, then `cwt selftest`; it must end with `selftest: OK`.",
+    "Build the app with x86_64-w64-mingw32-g++ using -static, and give comctl32 apps the v6 manifest.",
+    "Look at the UI by taking `cwt shot FILE --window TITLE` and reading the PNG; never report UI work as done without looking.",
+    "Coordinates for click/move/drag/pixel/seq with --window are relative to the window's client area; add --frame for the outer window rect.",
+    "Use `cwt seq` for timing-sensitive input such as games; separate cwt calls add about 100 ms each.",
+    "Differences listed in the guide's 'Wine vs real Windows' table (stand-in Segoe UI, theme details) are emulator artifacts, not app bugs; don't change the app to fix them.",
+    "Use `cwt shot --raw` to see what Wine drew without the Windows 11 compositing layer."
+  ]
+}
