@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Cmacle and contributors
 // inputtest.exe - used by `cwt selftest` to verify rendering and input under Wine.
 // Paints a red 10x10 square where the last left click landed (client coords),
 // shows the last WM_CHAR text, and draws a green box for each of W A S D that

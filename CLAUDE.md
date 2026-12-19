@@ -40,3 +40,7 @@ The repo is also a Claude Code plugin and marketplace (`.claude-plugin/plugin.js
 `.claude-plugin/marketplace.json`, `skills/windows-ui-testing/SKILL.md`). When commands or
 setup steps change, update that SKILL.md too, bump `version` in plugin.json, and run
 `npx -y @anthropic-ai/claude-code plugin validate . --profile directory`.
+
+Maintainers: `scripts/collect_traffic.py` accumulates GitHub traffic (clones/views, which
+GitHub keeps for only 14 days) into CSVs on the `traffic-stats` branch. A weekly scheduled run
+does this; it needs push access to the repo.

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Cmacle and contributors
 """cwt - Claude Windows Tester.
 
 Run Win32 .exe files under Wine on a headless X server (Xvfb), drive them with

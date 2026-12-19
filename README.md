@@ -115,4 +115,17 @@ Read tool on the PNG. Click and type relative to the window with `--window`, the
 
 ## License
 
-No license has been chosen yet. All rights reserved until one is added.
+Copyright (C) 2026 Cmacle and contributors.
+
+cwt is free software: you can redistribute it and/or modify it under the terms of the
+[GNU General Public License](LICENSE) as published by the Free Software Foundation, either
+version 3 of the License, or (at your option) any later version. It is distributed in the
+hope that it will be useful, but WITHOUT ANY WARRANTY; see the license for details.
+
+Not included and not covered: Wine and its Light theme (LGPL), from which `cwt setup` builds
+the Windows 11 theme on your machine, and the Open Sans, DejaVu and Liberation fonts it
+installs or derives from (each under its own free font license). If you redistribute the
+generated `cwt11.msstyles` or the Segoe UI stand-in fonts, their original licenses apply.
+
+Windows, Windows 11 and Segoe UI are trademarks of Microsoft. This project is not affiliated
+with or endorsed by Microsoft, Anthropic or the Wine project.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Cmacle and contributors
 // controls.exe - a gallery of standard Win32 controls with visual styles (comctl32 v6),
 // used to check how the cwt theme renders them.
 // Build: x86_64-w64-mingw32-windres controls.rc -O coff -o /tmp/controls.res

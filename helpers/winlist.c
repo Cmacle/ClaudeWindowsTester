@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Cmacle and contributors
 /* winlist.exe - prints top-level windows, topmost first (EnumWindows z-order), one
  * tab-separated line each:
  *   hwnd pid x y w h client_x client_y client_w client_h foreground style exstyle owner

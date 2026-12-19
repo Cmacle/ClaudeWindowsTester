@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Cmacle and contributors
 /* cwt-hook.dll - global WH_CALLWNDPROC hook loaded by cwt-taskbar.exe.
  *
  * Wine fills WM_GETMINMAXINFO from the full screen and a 6 px frame, so maximized windows

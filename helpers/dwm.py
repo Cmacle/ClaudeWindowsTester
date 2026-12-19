@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Cmacle and contributors
 """Windows 11 DWM emulation for cwt screenshots.
 
 Wine draws window frames itself, in a classic style. Real Windows 11 has DWM draw the

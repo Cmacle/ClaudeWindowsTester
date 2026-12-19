@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Cmacle and contributors
 """Build cwt11.msstyles: Wine's Light theme restyled to look like Windows 11.
 
 Wine's own light.msstyles (LGPL, read from the installed Wine at build time, never

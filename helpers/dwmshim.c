@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Cmacle and contributors
 /* dwmapi.dll shim for cwt's Windows 11 look (installed as a Wine "native" override).
  *
  * Wine's dwmapi ignores DwmSetWindowAttribute, so apps that ask Windows 11 for a dark title

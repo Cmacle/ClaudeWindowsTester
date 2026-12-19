@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Cmacle and contributors
 """Build stand-in "Segoe UI" fonts for the Wine prefix.
 
 Wine has no Segoe UI, and its font linking does not fill missing glyphs for

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Cmacle and contributors
 """Registry settings that give a Wine prefix Windows 11's system colours, fonts and metrics.
 
 reg_text(theme_path) returns a .reg file (UTF-16, for `wine regedit /S`) that:

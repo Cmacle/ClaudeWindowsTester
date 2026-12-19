@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Cmacle and contributors
 """Read and write XP-format .msstyles theme DLLs (the format Wine's uxtheme loads).
 
 read(path) -> Theme with .ini (str), .bitmaps {NAME: (rgba ndarray, bpp)} and the other

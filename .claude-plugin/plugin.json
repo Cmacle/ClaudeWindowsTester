@@ -9,6 +9,7 @@
   },
   "homepage": "https://github.com/Cmacle/ClaudeWindowsTester",
   "repository": "https://github.com/Cmacle/ClaudeWindowsTester",
+  "license": "GPL-3.0-or-later",
   "keywords": [
     "windows",
     "win32",

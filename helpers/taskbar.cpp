@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Cmacle and contributors
 // cwt-taskbar.exe - a Windows 11-style taskbar for cwt's Wine desktop.
 //  - hides Wine's own Shell_TrayWnd and reserves the bottom 48 px as the work area, so
 //    maximized windows stop above the taskbar as they do on Windows 11
