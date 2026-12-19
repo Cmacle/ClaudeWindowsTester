@@ -1,0 +1,47 @@
+name: Rendering difference
+description: Something looks different under cwt than on real Windows 11
+labels: ["rendering"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks! Side-by-side screenshots are the most useful thing you can send.
+        See CONTRIBUTING.md for how to capture them (Windows 11, 100% scaling, light theme).
+  - type: input
+    id: windows-build
+    attributes:
+      label: Windows build
+      description: From `winver`, for example 23H2 / 22631.4602
+    validations:
+      required: true
+  - type: input
+    id: cwt-version
+    attributes:
+      label: cwt version or commit
+      description: Output of `git rev-parse --short HEAD` in your cwt folder
+  - type: textarea
+    id: windows-shot
+    attributes:
+      label: Screenshot on real Windows 11
+      description: Drag the image in here.
+    validations:
+      required: true
+  - type: textarea
+    id: cwt-shot
+    attributes:
+      label: Screenshot under cwt
+      description: From `cwt shot FILE --window "TITLE"`. Drag the image in here.
+    validations:
+      required: true
+  - type: textarea
+    id: differences
+    attributes:
+      label: What differs
+      description: Colours (hex values), sizes or spacing in pixels, corner radius, glyphs, fonts.
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: App used
+      description: examples/controls.cpp, or describe your own app

@@ -1,0 +1,25 @@
+name: Bug
+description: cwt fails, crashes, or a command doesn't do what the docs say
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The command you ran and its full output (including any `cwt: error:` line).
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS and version, Wine version (`wine --version`), and whether you're in a container or AI sandbox
+  - type: textarea
+    id: selftest
+    attributes:
+      label: cwt selftest output
+      render: text

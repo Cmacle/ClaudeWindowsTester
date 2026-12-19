@@ -114,6 +114,15 @@ The short version: run `./cwt setup` once per sandbox (the sandbox resets), buil
 with `x86_64-w64-mingw32-g++`, then `cwt start`, `cwt launch`, and `cwt shot` together with the
 Read tool on the PNG. Click and type relative to the window with `--window`, then look again.
 
+## Help make it accurate
+
+cwt's Windows 11 look was tuned without access to real Windows, so side-by-side comparisons
+are the most useful contribution. If you can run Windows 11, capture `examples/controls.exe`
+there and under cwt, and open a **Rendering difference** issue or a pull request with both
+screenshots. [CONTRIBUTING.md](CONTRIBUTING.md) has the exact steps and says where each part of
+the look lives in the code. Fixes from AI agents are welcome too; please say so in the pull
+request and include the `cwt selftest` output.
+
 ## License
 
 Copyright (C) 2026 Cmacle and contributors.
