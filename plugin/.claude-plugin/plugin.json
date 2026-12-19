@@ -1,7 +1,7 @@
 {
   "name": "cwt-ui-tester",
   "displayName": "cwt UI Tester",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Community plugin by Cmacle, not affiliated with Microsoft, the Wine project or Anthropic. Adds a skill that lets Claude see and drive native Windows (Win32) desktop apps from a Linux sandbox using the open-source cwt tool: it runs the .exe under Wine with a Windows 11-style look and takes screenshots, clicks and keystrokes.",
   "author": {
     "name": "Cmacle",

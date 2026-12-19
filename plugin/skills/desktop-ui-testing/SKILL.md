@@ -13,32 +13,25 @@ Windows 11-style control theme, and screenshots add the DWM layer: title bar, ro
 shadows, taskbar. Use it every time you write or change Windows UI code. Launch the app, look at
 it, click it, and look again before you report back.
 
-## 1. Get the tool (once per sandbox)
+## 1. Check that cwt is installed
 
-This plugin contains only instructions. The tool itself lives in the repository above. If
-`cwt` is already on the PATH, or a clone already exists (for example `~/cwt-repo`), use that.
-Otherwise, clone it:
+This plugin contains only instructions: it never downloads or installs anything. The person
+installs cwt themselves, following the steps in this plugin's README (the cwt UI Tester
+plugin page). Check for it with `cwt selftest`, which should end with `selftest: OK`.
 
-```sh
-git clone --depth 1 https://github.com/Cmacle/ClaudeWindowsTester ~/cwt-repo
-```
+If `cwt` isn't found or the self-test doesn't pass, stop and tell the user that this needs cwt
+installed first, and point them to the plugin's README. Don't install it yourself or guess at
+the UI.
 
-If the clone fails and you have a tool for attaching GitHub repositories, attach
-`Cmacle/ClaudeWindowsTester` and clone again. If you can't reach GitHub at all, tell the user
-that the tool couldn't be fetched rather than guessing at the UI.
-
-Setup installs Wine, MinGW, Xvfb, ImageMagick, xdotool and a few Python packages from the
-system package manager and pip. It's idempotent: about 50 s on a fresh sandbox, seconds
-afterwards. It also links `/usr/local/bin/cwt`.
+If cwt is installed, read `docs/CLAUDE_GUIDE.md` in its folder before going further. The folder
+is where the `cwt` link on the PATH points, often `~/cwt-repo`:
 
 ```sh
-~/cwt-repo/cwt setup
-cwt selftest                # must end with: selftest: OK
+dirname "$(readlink -f "$(command -v cwt)")"
 ```
 
-Before you go further, read `docs/CLAUDE_GUIDE.md` in the repository. It has the coordinate
-rules, every command, timing-sensitive input, and the Wine-vs-Windows differences you must not
-"fix" in app code.
+The guide has the coordinate rules, every command,
+timing-sensitive input, and the Wine-vs-Windows differences you must not "fix" in app code.
 
 ## 2. The loop
 

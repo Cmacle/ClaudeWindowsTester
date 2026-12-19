@@ -67,9 +67,9 @@ The repository is also a Claude Code plugin marketplace. The plugin adds a
 ```
 
 (On Claude Code 2.1.275 or later, one step: `/plugin install cwt-ui-tester --marketplace Cmacle/claudewindowstester`.)
-The plugin lives in `plugin/` and contains only the skill (Markdown, JSON and an icon). The
-skill fetches this repository when it needs the tool. The skill file on its own,
-`plugin/skills/desktop-ui-testing/SKILL.md`, also works as a claude.ai skill.
+The plugin lives in `plugin/` and contains only the skill (Markdown, JSON and an icon). It
+doesn't install cwt; you install a pinned, verified version yourself first, following
+[plugin/README.md](plugin/README.md).
 
 One-shot form:
 
