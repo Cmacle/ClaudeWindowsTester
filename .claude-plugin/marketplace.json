@@ -1,17 +1,17 @@
 {
   "name": "cwt",
-  "description": "ClaudeWindowsTester: Windows UI testing for Claude in Linux sandboxes",
+  "description": "cwt by Cmacle: desktop UI testing for Claude in Linux sandboxes",
   "owner": {
     "name": "Cmacle",
     "url": "https://github.com/Cmacle"
   },
   "plugins": [
     {
-      "name": "windows-ui-tester",
+      "name": "cwt-ui-tester",
       "source": "./plugin",
-      "description": "Run Win32 .exe files under Wine with a Windows 11 look; click, type and screenshot them.",
+      "description": "By Cmacle: a skill for testing Win32 desktop apps under Wine with screenshots, clicks and keystrokes.",
       "relevance": {
-        "topic": "Windows desktop UI",
+        "topic": "Win32 desktop UI",
         "signals": {
           "cli": [
             "x86_64-w64-mingw32-g++",

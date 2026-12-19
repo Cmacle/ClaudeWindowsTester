@@ -1,11 +1,12 @@
 ---
-name: windows-ui-testing
+name: desktop-ui-testing
 description: Use when building, changing or debugging a native Windows desktop app (Win32, GDI, comctl32 controls, a C/C++ .exe built with MinGW) from a Linux sandbox and you need to see its windows, click or type into them, or check rendering. Runs the .exe under Wine on a headless display with a Windows 11 look and takes screenshots you can read.
 ---
 
-# Windows UI testing with cwt
+# Desktop UI testing with cwt
 
-`cwt` (ClaudeWindowsTester, https://github.com/Cmacle/ClaudeWindowsTester, GPL-3.0) runs Win32
+`cwt` (ClaudeWindowsTester by Cmacle, https://github.com/Cmacle/ClaudeWindowsTester, GPL-3.0; not
+affiliated with Microsoft or the Wine project) runs Win32
 .exe files under Wine on a headless X server so you can see and drive Windows UI from a Linux
 sandbox. Sessions look like Windows 11. Apps get Windows 11 colours, fonts, metrics and a
 Windows 11-style control theme, and screenshots add the DWM layer: title bar, rounded corners,

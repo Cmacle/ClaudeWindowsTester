@@ -59,17 +59,17 @@ cwt stop
 ### As a Claude Code plugin
 
 The repository is also a Claude Code plugin marketplace. The plugin adds a
-`windows-ui-testing` skill that Claude loads when it works on Windows desktop UI:
+`desktop-ui-testing` skill that Claude loads when it works on Windows desktop UI:
 
 ```
 /plugin marketplace add Cmacle/ClaudeWindowsTester
-/plugin install windows-ui-tester@cwt
+/plugin install cwt-ui-tester@cwt
 ```
 
-(On Claude Code 2.1.275 or later, one step: `/plugin install windows-ui-tester --marketplace Cmacle/claudewindowstester`.)
+(On Claude Code 2.1.275 or later, one step: `/plugin install cwt-ui-tester --marketplace Cmacle/claudewindowstester`.)
 The plugin lives in `plugin/` and contains only the skill (Markdown, JSON and an icon). The
 skill fetches this repository when it needs the tool. The skill file on its own,
-`plugin/skills/windows-ui-testing/SKILL.md`, also works as a claude.ai skill.
+`plugin/skills/desktop-ui-testing/SKILL.md`, also works as a claude.ai skill.
 
 One-shot form:
 

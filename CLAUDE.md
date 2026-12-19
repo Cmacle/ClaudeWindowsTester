@@ -37,7 +37,7 @@ docs public-safe (no personal or private-project details), and never commit Wine
 Microsoft's theme files, fonts or logos.
 
 The repo root is a Claude Code marketplace (`.claude-plugin/marketplace.json`). The plugin it
-lists is `plugin/` (`plugin/.claude-plugin/plugin.json`, `plugin/skills/windows-ui-testing/SKILL.md`).
+lists is `plugin/` (`plugin/.claude-plugin/plugin.json`, `plugin/skills/desktop-ui-testing/SKILL.md`).
 Keep `plugin/` to Markdown, JSON and PNG only, with commands inside fenced code blocks: Anthropic's
 directory refuses scripts, programs and CLAUDE.md files from unverified organizations. When
 commands or setup steps change, update that SKILL.md, bump `version` in plugin.json, and run
