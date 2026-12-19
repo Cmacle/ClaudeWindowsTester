@@ -1,7 +1,7 @@
 # ClaudeWindowsTester
 
-Run Windows desktop apps headlessly on Linux, click and type into them, and take
-screenshots, all from the command line.
+Run Windows desktop apps headlessly on Linux, see them the way Windows 11 shows them, click
+and type into them, and take screenshots, all from the command line.
 
 `cwt` wraps Wine, Xvfb, xdotool and ImageMagick in one script. It was built so an AI
 coding agent (Claude) working in a Linux sandbox with no screen and no Windows machine can
@@ -14,8 +14,19 @@ for a person who wants quick headless screenshots or smoke tests of a Windows bu
 
 - Builds a Wine prefix that works in containers and sandboxes. It fixes the Wine 9 startup
   crash `free(): invalid pointer` that happens when `/run/user/<uid>` doesn't exist.
-- Runs every app in one Wine virtual desktop, so windows get Windows-style frames, title
-  bars and a taskbar.
+- Makes the desktop look and behave like **Windows 11**:
+  - a generated visual style gives comctl32 controls the Windows 11/10 look (rounded white
+    buttons, accent default button, green progress bar, Windows 10 checkboxes and scroll bars)
+  - apps get Windows 11's system colours, Segoe UI fonts and window metrics
+    (`AdjustWindowRect` -8/-31/+8/+8)
+  - a centred taskbar reserves the work area, and maximized windows get Windows' geometry
+  - screenshots are composited like DWM does: light title bar with 46 px caption buttons,
+    rounded corners, shadows, wallpaper, Windows 11 menus
+  - it honours `DwmSetWindowAttribute`: dark title bars, caption, border and text colours,
+    corner preference, Mica tint
+
+  All of it is done in place, so screenshot pixels stay at their Win32 screen coordinates.
+  `--look classic` gives plain Wine instead.
 - Lists windows with their real Win32 frame and client rectangles (a small helper exe calls
   `EnumWindows`), so you can click and screenshot relative to a window's client area.
 - Provides mouse, keyboard, drag, scroll and text input, plus `seq`, which runs a timed input
@@ -33,7 +44,7 @@ for a person who wants quick headless screenshots or smoke tests of a Windows bu
 ```sh
 git clone https://github.com/Cmacle/ClaudeWindowsTester
 cd ClaudeWindowsTester
-./cwt setup          # apt packages, Wine prefix, helper exe, fonts; links /usr/local/bin/cwt
+./cwt setup          # apt/pip packages, Wine prefix, theme, helpers (about 50 s); links /usr/local/bin/cwt
 cwt selftest         # builds a test app and checks rendering, clicks and held keys
 
 # build any Win32 app with MinGW, then:
@@ -55,17 +66,22 @@ Run `cwt help` for every command.
 
 ## Requirements
 
-Ubuntu 24.04 (or similar) with apt. `cwt setup` installs `wine64 mingw-w64 xvfb xdotool
-imagemagick x11-utils ffmpeg` plus a few font packages and the Python `fonttools` package.
-It needs Python 3.8 or newer. It runs as root or as a normal user with sudo.
+Ubuntu 24.04 (or similar) with apt and Wine 9. `cwt setup` installs `wine64 mingw-w64 xvfb
+xdotool imagemagick x11-utils ffmpeg`, a few font packages, and the Python packages `fonttools
+pefile numpy pillow`. It needs Python 3.8 or newer. It runs as root or as a normal user with sudo.
 
 ## Limits
 
-Wine is not Windows. Layout, GDI, input and messages behave very close to Windows. The
-visual theme is Wine's (classic-style frames, not Windows 11 Mica or rounded corners), the
-fonts are stand-ins, and DWM effects, DirectComposition and some newer APIs are missing or
-partial. Use `cwt` for fast iteration and catching regressions, and do a final check on real
-Windows. See [docs/CLAUDE_GUIDE.md](docs/CLAUDE_GUIDE.md#wine-vs-real-windows) for the details.
+Wine is not Windows. Layout, GDI, input and messages behave very close to Windows, and the
+Windows 11 look gets most visuals close. But the fonts are stand-ins (Open Sans for Segoe UI,
+greyscale antialiasing), the window frame layer exists only in screenshots, and
+DirectComposition, `DwmExtendFrameIntoClientArea` and some newer APIs are missing or partial.
+Use `cwt` for fast iteration and catching regressions, and do a final check on real Windows.
+See [docs/CLAUDE_GUIDE.md](docs/CLAUDE_GUIDE.md#wine-vs-real-windows) for the details.
+
+The Windows 11 theme is generated at setup time from Wine's own Light theme (LGPL), which is
+never stored in this repo. The wallpaper is original procedural art, and the taskbar's start
+button is a neutral grid icon, not a Microsoft logo.
 
 ---
 
@@ -73,9 +89,10 @@ Windows. See [docs/CLAUDE_GUIDE.md](docs/CLAUDE_GUIDE.md#wine-vs-real-windows) f
 
 **If you are Claude (or another AI agent), read [`docs/CLAUDE_GUIDE.md`](docs/CLAUDE_GUIDE.md)
 before you use this tool.** It is written for you. It gives the exact workflow, every
-command and its output format, the coordinate rules, how to test games and timing-sensitive
-input, and a table of the differences between Wine and Windows that you should *not* fix in
-the app's code. [`CLAUDE.md`](CLAUDE.md) is the short version, loaded automatically when you
+command and its output format, the coordinate rules, what the Windows 11 look changes inside
+the app and what only exists in screenshots, how to test games and timing-sensitive input, and
+a table of the differences between Wine and Windows that you should *not* fix in the app's
+code. [`CLAUDE.md`](CLAUDE.md) is the short version, loaded automatically when you
 work inside this repo.
 
 The short version: run `./cwt setup` once per sandbox (the sandbox resets), build the exe

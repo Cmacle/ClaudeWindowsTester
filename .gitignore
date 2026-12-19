@@ -2,3 +2,6 @@ cwt-out/
 *.exe
 *.res
 __pycache__/
+*.dll
+*.msstyles
+*.px

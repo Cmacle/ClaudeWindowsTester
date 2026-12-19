@@ -4,10 +4,15 @@ This repo is a tool **for you**: `cwt` runs Win32 .exe files under Wine on a hea
 so you can see and drive Windows UI from a Linux sandbox. The full guide is
 `docs/CLAUDE_GUIDE.md`. Read it before you test an app.
 
+Sessions default to a Windows 11 look. Apps get Windows 11 colours, fonts and metrics plus a
+Windows 11-style theme. Screenshots add a DWM-like layer (title bar, rounded corners, shadows,
+taskbar, wallpaper) painted in place, so coordinates don't change. `shot --raw` shows what Wine
+drew; `start --look classic` turns it all off.
+
 Minimum loop:
 
 ```sh
-./cwt setup                                   # once per sandbox, about 1-3 min, idempotent
+./cwt setup                                   # once per sandbox, about 50 s, idempotent
 x86_64-w64-mingw32-g++ -O2 -std=c++17 -municode -mwindows -static app.cpp -o /tmp/app.exe
 cwt start --size 1280x800
 cwt launch /tmp/app.exe                       # prints the window's frame and client rects
@@ -24,7 +29,9 @@ Rules:
 - Wine-only rendering artifacts (theme, slight font metric differences) are not app bugs. See
   the "Wine vs real Windows" table in the guide before you "fix" anything.
 
-When changing this repo itself: `cwt` is one Python file with no dependencies beyond the
-stdlib. The helpers are in `helpers/` (`winlist.c` is built to `~/.cwt/winlist.exe`, and
-`makefonts.py` builds the Segoe UI stand-ins). Run `cwt selftest` after any change, and keep
-the docs public-safe (no personal or private-project details).
+When changing this repo itself: `cwt` is one Python file using only the stdlib (the helpers it
+imports use numpy/Pillow). The helpers are in `helpers/`. The guide's "How it works" section
+maps each one: winlist, theme generator, taskbar, hook DLL, dwmapi shim, compositor, fonts. Run
+`cwt selftest` after any change and check `examples/controls.cpp` under both looks. Keep the
+docs public-safe (no personal or private-project details), and never commit Wine's or
+Microsoft's theme files, fonts or logos.

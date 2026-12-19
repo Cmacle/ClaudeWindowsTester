@@ -25,6 +25,15 @@ PREFIX = Path(os.environ.get("CWT_PREFIX", HOME / "prefix"))
 WINLIST_SRC = REPO / "helpers" / "winlist.c"
 WINLIST_EXE = HOME / "winlist.exe"
 DESKTOP = "cwt"
+TASKBAR_CLASS = "CwtTaskbar"
+TASKBAR_SRC = REPO / "helpers" / "taskbar.cpp"
+TASKBAR_EXE = HOME / "cwt-taskbar.exe"
+HOOK_SRC = REPO / "helpers" / "cwthook.c"
+HOOK_DLL = HOME / "cwt-hook.dll"
+DWM_SRC = REPO / "helpers" / "dwmshim.c"
+THEME_DIR_WIN = r"C:\windows\resources\themes\cwt11"
+LOOK_VERSION = 1   # bump when the theme, registry look or taskbar changes
+PY_PKGS = {"fontTools": "fonttools", "pefile": "pefile", "numpy": "numpy", "PIL": "pillow"}
 APT_PKGS = ["wine64", "mingw-w64", "xvfb", "xdotool", "imagemagick", "x11-utils", "ffmpeg",
             "fonts-open-sans", "fonts-liberation", "fonts-crosextra-carlito", "fonts-crosextra-caladea",
             "fonts-dejavu-core"]
@@ -144,22 +153,36 @@ def parse_size(s):
 
 
 # ---------------------------------------------------------------- windows
-def list_windows(st, include_all=False):
-    if not WINLIST_EXE.exists():
+def list_windows(st, include_all=False, icons_dir=None, include_shell=False):
+    """Top-level windows, topmost first. include_shell keeps the cwt taskbar entry."""
+    if not WINLIST_EXE.exists() or WINLIST_EXE.stat().st_mtime < WINLIST_SRC.stat().st_mtime:
         build_winlist()
     args = [wine_bin(), str(WINLIST_EXE)] + (["--all"] if include_all else [])
+    if icons_dir:
+        args += ["--icons", "Z:" + str(icons_dir).replace("/", "\\")]
     r = sh(args, st, check=False, timeout=30)
     out = []
     for line in r.stdout.splitlines():
         p = line.split("\t")
-        if len(p) < 13:
+        if p[0] == "#metrics" and len(p) >= 7:
+            st["_metrics"] = dict(zip(("cycaption", "cxsize", "cysmcaption", "cxsmsize", "cxframe", "dpi"),
+                                      (int(v) for v in p[1:7])))
             continue
-        out.append({
+        if len(p) < 20:
+            continue
+        w = {
             "hwnd": p[0], "pid": int(p[1]),
             "x": int(p[2]), "y": int(p[3]), "w": int(p[4]), "h": int(p[5]),
             "cx": int(p[6]), "cy": int(p[7]), "cw": int(p[8]), "ch": int(p[9]),
-            "foreground": p[10] == "1", "class": p[11], "title": "\t".join(p[12:]),
-        })
+            "foreground": p[10] == "1", "style": int(p[11], 16), "exstyle": int(p[12], 16),
+            "owner": int(p[13], 16), "zoomed": p[14] == "1", "iconic": p[15] == "1",
+            "visible": p[16] == "1",
+            "dwm": {int(k): int(v, 16) for k, v in (kv.split("=") for kv in p[17].split(",") if "=" in kv)},
+            "class": p[18], "title": "\t".join(p[19:]),
+        }
+        if w["class"] == TASKBAR_CLASS and not include_shell:
+            continue
+        out.append(w)
     return out
 
 
@@ -194,7 +217,8 @@ def build_winlist():
     gcc = shutil.which("x86_64-w64-mingw32-gcc")
     if not gcc:
         die("x86_64-w64-mingw32-gcc missing; run `cwt setup`")
-    subprocess.run([gcc, "-O2", "-municode", "-s", str(WINLIST_SRC), "-o", str(WINLIST_EXE)], check=True)
+    subprocess.run([gcc, "-O2", "-municode", "-s", str(WINLIST_SRC), "-o", str(WINLIST_EXE), "-lgdi32"],
+                   check=True)
 
 
 # ---------------------------------------------------------------- commands
@@ -209,10 +233,15 @@ def cmd_setup(a):
         r = subprocess.run(sudo + ["apt-get", "install", "-y", "-qq"] + missing, env=e)
         if r.returncode != 0:
             die("apt-get install failed")
-    try:
-        import fontTools  # noqa: F401
-    except ImportError:
-        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--break-system-packages", "fonttools"])
+    need = []
+    for mod, pkg in PY_PKGS.items():
+        try:
+            __import__(mod)
+        except ImportError:
+            need.append(pkg)
+    if need:
+        print(f"pip installing: {' '.join(need)}")
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--break-system-packages"] + need)
     build_winlist()
     if not (PREFIX / "system.reg").exists():
         print(f"creating Wine prefix at {PREFIX} (about 30 s)")
@@ -228,6 +257,7 @@ def cmd_setup(a):
             x.terminate()
         if not (PREFIX / "system.reg").exists():
             die("wineboot did not create the prefix; try CWT_WINEDEBUG=err+all cwt setup")
+    build_look()
     link = Path("/usr/local/bin/cwt")
     try:
         if not link.exists():
@@ -238,31 +268,124 @@ def cmd_setup(a):
     print("ok: setup complete")
 
 
-def apply_fonts(st):
-    marker = PREFIX / ".cwt-fonts"
-    if marker.exists() and marker.read_text().strip() == str(FONTS_VERSION):
-        return
+def fonts_reg_lines():
+    """Registry lines for font replacements/links; also (re)builds the Segoe UI stand-ins."""
     def q(v):
         return v.replace("\\", "\\\\").replace('"', '\\"')
     def multi(vals):
         data = ("\0".join(vals) + "\0\0").encode("utf-16-le")
         return "hex(7):" + ",".join(f"{b:02x}" for b in data)
-    lines = ["Windows Registry Editor Version 5.00", "", r"[HKEY_CURRENT_USER\Software\Wine\Fonts\Replacements]"]
+    fonts_dir = PREFIX / "drive_c" / "windows" / "Fonts"
+    marker = PREFIX / ".cwt-fonts"
+    if not (marker.exists() and marker.read_text().strip() == str(FONTS_VERSION)
+            and (fonts_dir / "segoeui.ttf").exists()):
+        r = subprocess.run([sys.executable, str(REPO / "helpers" / "makefonts.py"), str(fonts_dir)],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            print(f"cwt: warning: building Segoe UI stand-ins failed (pip install fonttools?):\n{r.stderr[-600:]}",
+                  file=sys.stderr)
+        else:
+            marker.write_text(str(FONTS_VERSION))
+    lines = [r"[HKEY_CURRENT_USER\Software\Wine\Fonts\Replacements]"]
     lines += [f'"{q(k)}"="{q(v)}"' for k, v in FONT_REPLACEMENTS.items()]
     lines += ["", r"[HKEY_LOCAL_MACHINE\Software\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink]"]
-    for face in sorted(set(FONT_REPLACEMENTS) | set(FONT_REPLACEMENTS.values()) | {"Tahoma", "MS Shell Dlg", "MS Shell Dlg 2", "Microsoft Sans Serif"}):
+    for face in sorted(set(FONT_REPLACEMENTS) | set(FONT_REPLACEMENTS.values())
+                       | {"Tahoma", "MS Shell Dlg", "MS Shell Dlg 2", "Microsoft Sans Serif"}):
         fb = [f for f in FALLBACK if not f.endswith("," + face)]
         lines.append(f'"{q(face)}"={multi(fb)}')
-    fonts_dir = PREFIX / "drive_c" / "windows" / "Fonts"
-    r = subprocess.run([sys.executable, str(REPO / "helpers" / "makefonts.py"), str(fonts_dir)],
+    return lines
+
+
+def theme_file():
+    return PREFIX / "drive_c" / "windows" / "resources" / "themes" / "cwt11" / "cwt11.msstyles"
+
+
+def build_look(force=False):
+    """Build the Windows 11 theme into the prefix and the taskbar exe (cached by version)."""
+    marker = PREFIX / ".cwt-look-built"
+    srcs = [REPO / "helpers" / f for f in ("maketheme.py", "msstyles.py", "win11reg.py")] + [TASKBAR_SRC, HOOK_SRC, DWM_SRC]
+    newest = max(f.stat().st_mtime for f in srcs)
+    if (not force and marker.exists() and marker.read_text().strip() == str(LOOK_VERSION)
+            and theme_file().exists() and TASKBAR_EXE.exists() and HOOK_DLL.exists()
+            and (PREFIX / "drive_c/windows/system32/dwmapi.dll").read_bytes()[:2] == b"MZ"
+            and (PREFIX / ".cwt-dwmshim").exists()
+            and theme_file().stat().st_mtime >= newest and TASKBAR_EXE.stat().st_mtime >= newest):
+        return
+    print("building Windows 11 look (theme + taskbar)")
+    r = subprocess.run([sys.executable, str(REPO / "helpers" / "maketheme.py"), str(theme_file())],
                        capture_output=True, text=True)
     if r.returncode != 0:
-        print(f"cwt: warning: building Segoe UI stand-ins failed (pip install fonttools?):\n{r.stderr[-600:]}",
-              file=sys.stderr)
-    regf = HOME / "fonts.reg"
-    regf.write_text("\r\n".join(lines) + "\r\n", encoding="utf-16")
-    sh([wine_bin(), "regedit", "/S", str(regf)], st, check=False, timeout=120)
-    marker.write_text(str(FONTS_VERSION))
+        die(f"theme build failed:\n{r.stderr[-1500:]}")
+    gpp = shutil.which("x86_64-w64-mingw32-g++") or die("mingw g++ missing; run `cwt setup`")
+    subprocess.run([gpp, "-O2", "-static", "-municode", "-mwindows", "-s", str(TASKBAR_SRC), "-o",
+                    str(TASKBAR_EXE), "-lgdiplus", "-lgdi32"], check=True)
+    gcc = shutil.which("x86_64-w64-mingw32-gcc")
+    subprocess.run([gcc, "-O2", "-shared", "-s", str(HOOK_SRC), "-o", str(HOOK_DLL), "-lcomctl32"], check=True)
+    # dwmapi shim (native override): records DwmSetWindowAttribute for the compositor
+    shim = HOME / "dwmapi.dll"
+    subprocess.run([gcc, "-O2", "-shared", "-s", str(DWM_SRC), str(REPO / "helpers" / "dwmshim.def"),
+                    "-o", str(shim), "-luser32"], check=True)
+    sys32 = PREFIX / "drive_c" / "windows" / "system32"
+    if (sys32 / "dwmapi.dll").exists() and not (sys32 / "dwmapi.dll.wine").exists():
+        shutil.copy(sys32 / "dwmapi.dll", sys32 / "dwmapi.dll.wine")
+    shutil.copy(shim, sys32 / "dwmapi.dll")
+    (PREFIX / ".cwt-dwmshim").write_text("1")
+    marker.write_text(str(LOOK_VERSION))
+    (PREFIX / ".cwt-look-applied").unlink(missing_ok=True)
+
+
+def look_reg_lines(look):
+    sys.path.insert(0, str(REPO / "helpers"))
+    import win11reg
+    if look == "win11":
+        build_look()
+        text = win11reg.reg_text(THEME_DIR_WIN + r"\cwt11.msstyles")
+    else:
+        text = win11reg.reg_text_classic()
+    return text.split("\r\n")[1:] + [f"; look {look} v{LOOK_VERSION}"]
+
+
+def start_taskbar(st):
+    build_look()
+    # The first Wine process on a fresh desktop can still lose a race with explorer.exe;
+    # retry until the bar's window exists.
+    for attempt in range(4):
+        p = subprocess.Popen([wine_bin(), str(TASKBAR_EXE), "Z:" + str(HOME / "taskbar.px").replace("/", "\\")],
+                             env=env_for(st), stdin=subprocess.DEVNULL,
+                             stdout=open(LOGS / "taskbar.log", "w"), stderr=subprocess.STDOUT,
+                             start_new_session=True)
+        st["taskbar_pid"] = p.pid
+        for _ in range(30):
+            if any(w["class"] == TASKBAR_CLASS for w in list_windows(st, include_shell=True)):
+                save_state(st)
+                return True
+            if p.poll() is not None:
+                break
+            time.sleep(0.25)
+        time.sleep(0.5)
+    print("cwt: warning: taskbar did not start; see ~/.cwt/logs/taskbar.log", file=sys.stderr)
+    return False
+
+
+def start_xvfb(n, w, h):
+    x = subprocess.Popen(["Xvfb", f":{n}", "-screen", "0", f"{w}x{h}x24", "-nolisten", "tcp", "-dpi", "96"],
+                         stdout=open(LOGS / "xvfb.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
+    for _ in range(50):
+        if os.path.exists(f"/tmp/.X11-unix/X{n}"):
+            break
+        time.sleep(0.1)
+    return x
+
+
+def stop_xvfb(x, n):
+    try:
+        os.killpg(x.pid, signal.SIGTERM)
+    except OSError:
+        pass
+    for _ in range(50):
+        if not os.path.exists(f"/tmp/.X11-unix/X{n}") and not os.path.exists(f"/tmp/.X{n}-lock"):
+            break
+        time.sleep(0.1)
 
 
 def free_display():
@@ -273,45 +396,64 @@ def free_display():
 
 
 def cmd_start(a):
-    """start [--size WxH] [--dpi N] [--no-desktop]
-                             start Xvfb + wineserver (default 1024x768, 96 dpi, Wine virtual desktop)"""
+    """start [--size WxH] [--dpi N] [--look win11|classic] [--no-desktop]
+                             start Xvfb + wineserver (default 1024x768, 96 dpi, Windows 11 look)"""
     st = load_state()
     if st and pid_alive(st.get("xvfb_pid")):
         print(f"session already running on {st['display']} ({st['size']}); `cwt stop` first to change it")
         return
     if not (PREFIX / "system.reg").exists() or not WINLIST_EXE.exists():
         cmd_setup(a)
-    size = a.opt("--size", "1024x768")
-    w, h = parse_size(size)
-    n = free_display()
-    LOGS.mkdir(parents=True, exist_ok=True)
-    x = subprocess.Popen(["Xvfb", f":{n}", "-screen", "0", f"{w}x{h}x24", "-nolisten", "tcp", "-dpi", "96"],
-                         stdout=open(LOGS / "xvfb.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
-    for _ in range(50):
-        if os.path.exists(f"/tmp/.X11-unix/X{n}"):
-            break
-        time.sleep(0.1)
-    st = {"display": f":{n}", "size": f"{w}x{h}", "xvfb_pid": x.pid, "apps": [], "started": time.time()}
-    save_state(st)
+    w, h = parse_size(a.opt("--size", "1024x768"))
     dpi = int(a.opt("--dpi", "96"))
-    reg = [(r"HKCU\Control Panel\Desktop", "LogPixels", "REG_DWORD", str(dpi))]
+    look = a.opt("--look", "win11")
+    if look not in ("win11", "classic"):
+        die("--look must be win11 or classic")
+    LOGS.mkdir(parents=True, exist_ok=True)
+    subprocess.run([wineserver_bin(), "-k"], env=env_for(), capture_output=True)   # clean slate
+
+    # All registry settings go in one .reg file. When it differs from the last one applied,
+    # apply it on a throwaway Xvfb and shut Wine down completely, so the real session starts
+    # from a fresh wineserver that reads the new settings (restarting wineserver under a
+    # running Xvfb can leave Wine's virtual desktop broken).
+    lines = ["Windows Registry Editor Version 5.00", "", r"[HKEY_CURRENT_USER\Control Panel\Desktop]",
+             f'"LogPixels"=dword:{dpi:08x}', "", r"[HKEY_CURRENT_USER\Software\Wine\Explorer]"]
     if a.flag("--no-desktop"):
-        sh([wine_bin(), "reg", "delete", r"HKCU\Software\Wine\Explorer", "/v", "Desktop", "/f"],
-           st, check=False, timeout=60)
+        lines += ['"Desktop"=-']
     else:
         # Every Wine process joins one virtual desktop that fills the X screen at 0,0, so
-        # windows get Wine-drawn Windows-style frames and winlist.exe can see all of them.
-        reg += [(r"HKCU\Software\Wine\Explorer", "Desktop", "REG_SZ", DESKTOP),
-                (r"HKCU\Software\Wine\Explorer\Desktops", DESKTOP, "REG_SZ", f"{w}x{h}")]
-    st["virtual_desktop"] = not a.flag("--no-desktop")
-    save_state(st)
-    for key, name, typ, val in reg:
-        sh([wine_bin(), "reg", "add", key, "/v", name, "/t", typ, "/d", val, "/f"], st, check=False, timeout=60)
+        # winlist.exe can see all windows and screen coordinates equal Win32 coordinates.
+        lines += [f'"Desktop"="{DESKTOP}"', "", r"[HKEY_CURRENT_USER\Software\Wine\Explorer\Desktops]",
+                  f'"{DESKTOP}"="{w}x{h}"']
+    lines += [""]
     if not a.flag("--no-font-fix"):
-        apply_fonts(st)
+        lines += fonts_reg_lines() + [""]
+    lines += look_reg_lines(look)
+    text = "\r\n".join(lines) + "\r\n"
+    import hashlib
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    marker = PREFIX / ".cwt-registry"
+    n = free_display()
+    if not marker.exists() or marker.read_text().strip() != digest:
+        regf = HOME / "session.reg"
+        regf.write_text(text, encoding="utf-16")
+        x = start_xvfb(n, w, h)
+        prep = {"display": f":{n}"}
+        sh([wine_bin(), "regedit", "/S", str(regf)], prep, check=False, timeout=180)
+        subprocess.run([wineserver_bin(), "-k"], env=env_for(prep), capture_output=True)
+        subprocess.run([wineserver_bin(), "-w"], env=env_for(prep), capture_output=True, timeout=60)
+        stop_xvfb(x, n)
+        marker.write_text(digest)
+
+    x = start_xvfb(n, w, h)
+    st = {"display": f":{n}", "size": f"{w}x{h}", "xvfb_pid": x.pid, "apps": [], "started": time.time(),
+          "virtual_desktop": not a.flag("--no-desktop"), "look": look, "dpi": dpi}
+    save_state(st)
     subprocess.Popen([wineserver_bin(), "-p"], env=env_for(st), stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    print(f"ok: session on {st['display']} size {st['size']} dpi {dpi}")
+    if look == "win11" and not a.flag("--no-desktop"):
+        start_taskbar(st)
+    print(f"ok: session on {st['display']} size {st['size']} dpi {dpi} look {look}")
 
 
 def cmd_launch(a):
@@ -370,23 +512,75 @@ def cmd_windows(a):
         print("(no visible windows)")
 
 
-def grab(st, out, crop=None, scale=None):
+def mouse_pos(st):
+    r = sh(["xdotool", "getmouselocation", "--shell"], st, check=False)
+    v = dict(l.split("=", 1) for l in r.stdout.split() if "=" in l)
+    try:
+        return int(v["X"]), int(v["Y"])
+    except (KeyError, ValueError):
+        return None
+
+
+class Compositor:
+    """Applies the Windows 11 DWM layer (helpers/dwm.py) to raw screenshots."""
+    def __init__(self, st):
+        sys.path.insert(0, str(REPO / "helpers"))
+        import dwm
+        self.dwm = dwm
+        self.st = st
+        self.icons = HOME / "icons"
+        shutil.rmtree(self.icons, ignore_errors=True)
+        self.icons.mkdir(parents=True)
+        self.windows = list_windows(st, icons_dir=self.icons, include_shell=True)
+        dwm.set_metrics(st.get("_metrics", {}))
+        self.mouse = mouse_pos(st)
+        w, h = parse_size(st["size"])
+        self.wall = dwm.wallpaper(w, h, HOME)
+
+    def apply(self, raw_png):
+        import numpy as np
+        from PIL import Image
+        raw = np.array(Image.open(raw_png).convert("RGB"))
+        bar = self.dwm.load_taskbar(HOME / "taskbar.px")
+        Image.fromarray(self.dwm.compose(raw, self.windows, self.icons, self.mouse, self.wall, bar)).save(raw_png)
+
+
+def use_compositor(st, raw=False):
+    return not raw and st.get("look") == "win11" and st.get("virtual_desktop", True)
+
+
+def grab(st, out, crop=None, scale=None, comp=None, raw=False):
+    """Screenshot to OUT. With the win11 look the full screen is composited before cropping."""
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
+    if comp is None and use_compositor(st, raw):
+        comp = Compositor(st)
+    full = out.with_name(out.stem + ".full.png") if comp else out
     cmd = ["import", "-window", "root"]
-    if crop:
+    if crop and not comp:
         x, y, w, h = crop
         cmd += ["-crop", f"{w}x{h}+{x}+{y}", "+repage"]
-    if scale:
+    if scale and not comp:
         cmd += ["-filter", "point", "-resize", f"{scale}%"]
-    cmd.append(str(out))
+    cmd.append(str(full))
     sh(cmd, st)
+    if comp:
+        comp.apply(full)
+        post = ["convert", str(full)]
+        if crop:
+            x, y, w, h = crop
+            post += ["-crop", f"{w}x{h}+{x}+{y}", "+repage"]
+        if scale:
+            post += ["-filter", "point", "-resize", f"{scale}%"]
+        sh(post + [str(out)], st)
+        full.unlink(missing_ok=True)
     return out
 
 
 def cmd_shot(a):
-    """shot OUT.png [--window SEL] [--client] [--region X,Y,W,H] [--scale PCT]
-                             screenshot screen, a window (with frame) or its client area"""
+    """shot OUT.png [--window SEL] [--client] [--region X,Y,W,H] [--scale PCT] [--raw]
+                             screenshot screen, a window (with frame) or its client area;
+                             --raw skips the Windows 11 frame/desktop compositing"""
     st = need_state()
     out = a.pos[0] if a.pos else str(HOME / "shots" / f"shot-{int(time.time()*1000)}.png")
     crop = None
@@ -402,7 +596,7 @@ def cmd_shot(a):
         x, y = max(0, x), max(0, y)
         crop = (x, y, max(1, x2 - x), max(1, y2 - y))
     scale = a.opt("--scale", None)
-    p = grab(st, out, crop, scale)
+    p = grab(st, out, crop, scale, raw=a.flag("--raw"))
     print(f"ok: {p}" + (f" crop={crop}" if crop else ""))
 
 
@@ -592,7 +786,7 @@ def cmd_wait_window(a):
 
 
 def cmd_frames(a):
-    """frames OUTDIR [--count N] [--interval S] [--window SEL] [--client] [--sheet]
+    """frames OUTDIR [--count N] [--interval S] [--window SEL] [--client] [--sheet] [--raw]
                              capture N frames (animation); --sheet makes OUTDIR/sheet.png contact sheet"""
     st = need_state()
     outdir = Path(a.pos[0])
@@ -603,10 +797,20 @@ def cmd_frames(a):
         w = find_window(st, a.opt("--window"))
         crop = (w["cx"], w["cy"], w["cw"], w["ch"]) if a.flag("--client") else (w["x"], w["y"], w["w"], w["h"])
     files = []
+    # Capture raw frames on time first; composite afterwards with one window list (the frame
+    # layer doesn't touch client pixels, so --client frames skip it).
+    comp_needed = use_compositor(st, a.flag("--raw")) and not a.flag("--client")
     for i in range(n):
         t = time.time()
-        files.append(str(grab(st, outdir / f"frame{i:03d}.png", crop)))
+        files.append(str(grab(st, outdir / f"frame{i:03d}.png", None if comp_needed else crop, raw=True)))
         time.sleep(max(0, iv - (time.time() - t)))
+    if comp_needed:
+        comp = Compositor(st)
+        for f in files:
+            comp.apply(f)
+            if crop:
+                x, y, w, h = crop
+                sh(["mogrify", "-crop", f"{w}x{h}+{x}+{y}", "+repage", f], st)
     print(f"ok: {n} frames in {outdir}")
     if a.flag("--sheet"):
         # Keep the sheet readable when an image viewer downscales it: 2 columns for wide
@@ -631,10 +835,16 @@ def cmd_record(a):
 
 
 def cmd_pixel(a):
-    """pixel X Y [--window SEL]               print the RGB color at a point (client coords with --window)"""
+    """pixel X Y [--window SEL] [--frame] [--raw]  RGB at a point (client coords with --window);
+                             samples the composited screen like `shot` unless --raw"""
     st = need_state()
     x, y = resolve_point(st, int(a.pos[0]), int(a.pos[1]), a.opt("--window", None), a.flag("--frame"))
-    r = sh(["import", "-window", "root", "-crop", f"1x1+{x}+{y}", "-depth", "8", "txt:-"], st)
+    if use_compositor(st, a.flag("--raw")):
+        tmp = HOME / "pixel.png"
+        grab(st, tmp, (x, y, 1, 1))
+        r = sh(["convert", str(tmp), "-depth", "8", "txt:-"], st)
+    else:
+        r = sh(["import", "-window", "root", "-crop", f"1x1+{x}+{y}", "-depth", "8", "txt:-"], st)
     line = r.stdout.strip().splitlines()[-1]
     hexc = line.split("#")[1][:6] if "#" in line else "?"
     print(f"{x},{y} #{hexc}")
@@ -674,13 +884,19 @@ def cmd_close(a):
     print("ok: sent alt+F4")
 
 
-def kill_apps(st):
-    sh([wineserver_bin(), "-k"], st, check=False)
+def kill_apps(st, everything=False):
+    """Kill the apps cwt launched. Wine's desktop and the cwt taskbar keep running unless
+    everything=True (a wineserver restart while Xvfb stays up can leave Wine's virtual
+    desktop broken, so only `stop` does that)."""
     for app in st.get("apps", []):
         try:
             os.killpg(app["pid"], signal.SIGKILL)
         except OSError:
             pass
+    if everything:
+        sh([wineserver_bin(), "-k"], st, check=False)
+    else:
+        time.sleep(0.3)
     st["apps"] = []
     save_state(st)
 
@@ -702,8 +918,7 @@ def cmd_stop(a):
     if not st:
         print("no session")
         return
-    kill_apps(st)
-    sh([wineserver_bin(), "-k"], st, check=False)
+    kill_apps(st, everything=True)
     try:
         os.killpg(st["xvfb_pid"], signal.SIGTERM)
     except OSError:
@@ -713,14 +928,17 @@ def cmd_stop(a):
 
 
 def cmd_run(a):
-    """run EXE [ARGS..] [--script FILE | --steps 'cmd; cmd'] [--out DIR] [--size WxH] [--keep]
-                             one shot: start, launch, run steps, screenshot to OUT/final.png, stop"""
+    """run EXE [ARGS..] [--script FILE | --steps 'cmd; cmd'] [--out DIR] [--size WxH] [--look L] [--keep]
+                             one shot: launch, run steps, screenshot to OUT/final.png; starts (and
+                             afterwards stops) a session only if none is running"""
     out = Path(a.opt("--out", "cwt-out"))
     out.mkdir(parents=True, exist_ok=True)
-    stop_after = not a.flag("--keep")
     st = load_state()
-    if not st or not pid_alive(st.get("xvfb_pid")):
-        cmd_start(Args(["--size", a.opt("--size", "1024x768"), "--dpi", a.opt("--dpi", "96")]))
+    started_here = not st or not pid_alive(st.get("xvfb_pid"))
+    stop_after = started_here and not a.flag("--keep")
+    if started_here:
+        cmd_start(Args(["--size", a.opt("--size", "1024x768"), "--dpi", a.opt("--dpi", "96"),
+                        "--look", a.opt("--look", "win11")]))
     try:
         launch_args = list(a.pos)
         for k in ("--cwd", "--wait-window", "--timeout", "--debug"):
@@ -816,7 +1034,7 @@ class Args:
     def __init__(self, argv):
         self.pos, self._opts, self._flags = [], {}, set()
         i = 0
-        valued = {"--size", "--dpi", "--cwd", "--wait-window", "--timeout", "--debug", "--window",
+        valued = {"--size", "--dpi", "--look", "--cwd", "--wait-window", "--timeout", "--debug", "--window",
                   "--region", "--scale", "--steps", "--count", "--interval", "--seconds", "--fps",
                   "--tail", "--fuzz", "--script", "--out", "--settle"}
         while i < len(argv):
