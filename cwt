@@ -1,0 +1,860 @@
+#!/usr/bin/env python3
+"""cwt - Claude Windows Tester.
+
+Run Win32 .exe files under Wine on a headless X server (Xvfb), drive them with
+mouse/keyboard input, and capture screenshots of the whole screen or of one
+window. Designed for an AI agent working in a Linux sandbox with no display.
+
+Run `cwt help` for the command list. See docs/CLAUDE_GUIDE.md.
+"""
+import json
+import os
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent
+HOME = Path(os.environ.get("CWT_HOME", Path.home() / ".cwt"))
+STATE = HOME / "state.json"
+LOGS = HOME / "logs"
+PREFIX = Path(os.environ.get("CWT_PREFIX", HOME / "prefix"))
+WINLIST_SRC = REPO / "helpers" / "winlist.c"
+WINLIST_EXE = HOME / "winlist.exe"
+DESKTOP = "cwt"
+APT_PKGS = ["wine64", "mingw-w64", "xvfb", "xdotool", "imagemagick", "x11-utils", "ffmpeg",
+            "fonts-open-sans", "fonts-liberation", "fonts-crosextra-carlito", "fonts-crosextra-caladea",
+            "fonts-dejavu-core"]
+FONTS_VERSION = 3
+
+# Windows fonts are not in Wine. helpers/makefonts.py builds stand-in "Segoe UI" files (Open Sans
+# outlines, close but not identical metrics, plus DejaVu Sans for every symbol Open Sans lacks, since
+# Wine's font linking does not fill gaps the way Windows font fallback does). Other common faces are
+# mapped by name: Liberation, Carlito and Caladea are metric-compatible with Arial/Times/Courier,
+# Calibri and Cambria.
+FONT_REPLACEMENTS = {
+    "Segoe MDL2 Assets": "DejaVu Sans", "Segoe Fluent Icons": "DejaVu Sans",
+    "Arial": "Liberation Sans", "Helvetica": "Liberation Sans",
+    "Times New Roman": "Liberation Serif", "Courier New": "Liberation Mono", "Consolas": "Liberation Mono",
+    "Cascadia Mono": "Liberation Mono", "Calibri": "Carlito", "Cambria": "Caladea",
+    "Verdana": "DejaVu Sans", "Lucida Console": "Liberation Mono",
+}
+FALLBACK = ["DejaVuSans.ttf,DejaVu Sans", "LiberationSans-Regular.ttf,Liberation Sans"]
+
+
+# ---------------------------------------------------------------- helpers
+def die(msg, code=1):
+    print(f"cwt: error: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def wine_bin():
+    for c in (os.environ.get("CWT_WINE"), "/usr/lib/wine/wine64", shutil.which("wine64"), shutil.which("wine")):
+        if c and os.path.exists(c):
+            return c
+    die("wine not found; run `cwt setup`")
+
+
+def wineserver_bin():
+    for c in ("/usr/lib/wine/wineserver64", shutil.which("wineserver")):
+        if c and os.path.exists(c):
+            return c
+    return "wineserver"
+
+
+def runtime_dir():
+    # Wine 9 (Ubuntu build) aborts with "free(): invalid pointer" when
+    # /run/user/<uid> does not exist. Always provide one.
+    d = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        os.chmod(d, 0o700)
+    except PermissionError:
+        d = Path(f"/tmp/cwt-runtime-{os.getuid()}")
+        d.mkdir(parents=True, exist_ok=True)
+        os.chmod(d, 0o700)
+    return str(d)
+
+
+def load_state():
+    if STATE.exists():
+        return json.loads(STATE.read_text())
+    return None
+
+
+def save_state(st):
+    HOME.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(st, indent=2))
+
+
+def need_state():
+    st = load_state()
+    if not st or not pid_alive(st.get("xvfb_pid")):
+        die("no session running; run `cwt start` first (or use `cwt run`)")
+    return st
+
+
+def pid_alive(pid):
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def env_for(st=None, debug=None):
+    e = dict(os.environ)
+    e["XDG_RUNTIME_DIR"] = runtime_dir()
+    e["WINEPREFIX"] = str(PREFIX)
+    e["WINEDEBUG"] = debug if debug is not None else os.environ.get("CWT_WINEDEBUG", "-all")
+    e["WINEDLLOVERRIDES"] = e.get("WINEDLLOVERRIDES", "winemenubuilder.exe=d;mscoree=d;mshtml=d")
+    if st:
+        e["DISPLAY"] = st["display"]
+    return e
+
+
+def sh(cmd, st=None, check=True, capture=True, timeout=60, **kw):
+    # Capture through temp files, not pipes: Wine starts background services
+    # (wineserver, services.exe, explorer) that inherit and hold pipes open,
+    # which would make subprocess.run hang until the timeout.
+    import tempfile
+    with tempfile.TemporaryFile("w+") as fo, tempfile.TemporaryFile("w+") as fe:
+        p = subprocess.run(cmd, env=env_for(st), stdin=subprocess.DEVNULL,
+                           stdout=fo if capture else None, stderr=fe if capture else None,
+                           timeout=timeout, **kw)
+        fo.seek(0); fe.seek(0)
+        r = subprocess.CompletedProcess(cmd, p.returncode, fo.read() if capture else "",
+                                        fe.read() if capture else "")
+    if check and r.returncode != 0:
+        die(f"{' '.join(map(str, cmd))} failed ({r.returncode}): {(r.stderr or '').strip()[-800:]}")
+    return r
+
+
+def parse_size(s):
+    try:
+        w, h = s.lower().split("x")
+        return int(w), int(h)
+    except Exception:
+        die(f"bad size {s!r}, expected WxH like 1280x800")
+
+
+# ---------------------------------------------------------------- windows
+def list_windows(st, include_all=False):
+    if not WINLIST_EXE.exists():
+        build_winlist()
+    args = [wine_bin(), str(WINLIST_EXE)] + (["--all"] if include_all else [])
+    r = sh(args, st, check=False, timeout=30)
+    out = []
+    for line in r.stdout.splitlines():
+        p = line.split("\t")
+        if len(p) < 13:
+            continue
+        out.append({
+            "hwnd": p[0], "pid": int(p[1]),
+            "x": int(p[2]), "y": int(p[3]), "w": int(p[4]), "h": int(p[5]),
+            "cx": int(p[6]), "cy": int(p[7]), "cw": int(p[8]), "ch": int(p[9]),
+            "foreground": p[10] == "1", "class": p[11], "title": "\t".join(p[12:]),
+        })
+    return out
+
+
+def find_window(st, sel):
+    """sel: title substring (case-insensitive), 'class:NAME', or 'hwnd:0x...'."""
+    wins = list_windows(st)
+    if sel.startswith("hwnd:"):
+        target = int(sel[5:], 16)
+        m = [w for w in wins if int(w["hwnd"], 16) == target]
+    elif sel.startswith("class:"):
+        m = [w for w in wins if w["class"].lower() == sel[6:].lower()]
+    else:
+        m = [w for w in wins if sel.lower() in w["title"].lower()]
+    if not m:
+        titles = ", ".join(repr(w["title"]) for w in wins) or "(none)"
+        die(f"no visible window matches {sel!r}; visible windows: {titles}")
+    m.sort(key=lambda w: (not w["foreground"], -(w["w"] * w["h"])))
+    return m[0]
+
+
+def resolve_point(st, x, y, window=None, frame=False):
+    if window:
+        w = find_window(st, window)
+        if frame:
+            return w["x"] + x, w["y"] + y
+        return w["cx"] + x, w["cy"] + y
+    return x, y
+
+
+def build_winlist():
+    HOME.mkdir(parents=True, exist_ok=True)
+    gcc = shutil.which("x86_64-w64-mingw32-gcc")
+    if not gcc:
+        die("x86_64-w64-mingw32-gcc missing; run `cwt setup`")
+    subprocess.run([gcc, "-O2", "-municode", "-s", str(WINLIST_SRC), "-o", str(WINLIST_EXE)], check=True)
+
+
+# ---------------------------------------------------------------- commands
+def cmd_setup(a):
+    """setup                      install packages, create Wine prefix, build helper (idempotent)"""
+    missing = [p for p in APT_PKGS if subprocess.run(["dpkg", "-s", p], capture_output=True).returncode != 0]
+    if missing:
+        print(f"installing: {' '.join(missing)}")
+        sudo = [] if os.getuid() == 0 else ["sudo"]
+        e = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
+        subprocess.run(sudo + ["apt-get", "update", "-qq"], env=e)
+        r = subprocess.run(sudo + ["apt-get", "install", "-y", "-qq"] + missing, env=e)
+        if r.returncode != 0:
+            die("apt-get install failed")
+    try:
+        import fontTools  # noqa: F401
+    except ImportError:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--break-system-packages", "fonttools"])
+    build_winlist()
+    if not (PREFIX / "system.reg").exists():
+        print(f"creating Wine prefix at {PREFIX} (about 30 s)")
+        disp = 90
+        x = subprocess.Popen(["Xvfb", f":{disp}", "-screen", "0", "800x600x24", "-nolisten", "tcp"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1)
+        try:
+            e = env_for({"display": f":{disp}"})
+            subprocess.run([wine_bin(), "wineboot", "-i"], env=e, capture_output=True, timeout=300)
+            subprocess.run([wineserver_bin(), "-w"], env=e, timeout=120)
+        finally:
+            x.terminate()
+        if not (PREFIX / "system.reg").exists():
+            die("wineboot did not create the prefix; try CWT_WINEDEBUG=err+all cwt setup")
+    link = Path("/usr/local/bin/cwt")
+    try:
+        if not link.exists():
+            link.symlink_to(REPO / "cwt")
+            print(f"linked {link} -> {REPO / 'cwt'}")
+    except OSError:
+        pass
+    print("ok: setup complete")
+
+
+def apply_fonts(st):
+    marker = PREFIX / ".cwt-fonts"
+    if marker.exists() and marker.read_text().strip() == str(FONTS_VERSION):
+        return
+    def q(v):
+        return v.replace("\\", "\\\\").replace('"', '\\"')
+    def multi(vals):
+        data = ("\0".join(vals) + "\0\0").encode("utf-16-le")
+        return "hex(7):" + ",".join(f"{b:02x}" for b in data)
+    lines = ["Windows Registry Editor Version 5.00", "", r"[HKEY_CURRENT_USER\Software\Wine\Fonts\Replacements]"]
+    lines += [f'"{q(k)}"="{q(v)}"' for k, v in FONT_REPLACEMENTS.items()]
+    lines += ["", r"[HKEY_LOCAL_MACHINE\Software\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink]"]
+    for face in sorted(set(FONT_REPLACEMENTS) | set(FONT_REPLACEMENTS.values()) | {"Tahoma", "MS Shell Dlg", "MS Shell Dlg 2", "Microsoft Sans Serif"}):
+        fb = [f for f in FALLBACK if not f.endswith("," + face)]
+        lines.append(f'"{q(face)}"={multi(fb)}')
+    fonts_dir = PREFIX / "drive_c" / "windows" / "Fonts"
+    r = subprocess.run([sys.executable, str(REPO / "helpers" / "makefonts.py"), str(fonts_dir)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"cwt: warning: building Segoe UI stand-ins failed (pip install fonttools?):\n{r.stderr[-600:]}",
+              file=sys.stderr)
+    regf = HOME / "fonts.reg"
+    regf.write_text("\r\n".join(lines) + "\r\n", encoding="utf-16")
+    sh([wine_bin(), "regedit", "/S", str(regf)], st, check=False, timeout=120)
+    marker.write_text(str(FONTS_VERSION))
+
+
+def free_display():
+    for n in range(42, 100):
+        if not os.path.exists(f"/tmp/.X11-unix/X{n}") and not os.path.exists(f"/tmp/.X{n}-lock"):
+            return n
+    die("no free X display")
+
+
+def cmd_start(a):
+    """start [--size WxH] [--dpi N] [--no-desktop]
+                             start Xvfb + wineserver (default 1024x768, 96 dpi, Wine virtual desktop)"""
+    st = load_state()
+    if st and pid_alive(st.get("xvfb_pid")):
+        print(f"session already running on {st['display']} ({st['size']}); `cwt stop` first to change it")
+        return
+    if not (PREFIX / "system.reg").exists() or not WINLIST_EXE.exists():
+        cmd_setup(a)
+    size = a.opt("--size", "1024x768")
+    w, h = parse_size(size)
+    n = free_display()
+    LOGS.mkdir(parents=True, exist_ok=True)
+    x = subprocess.Popen(["Xvfb", f":{n}", "-screen", "0", f"{w}x{h}x24", "-nolisten", "tcp", "-dpi", "96"],
+                         stdout=open(LOGS / "xvfb.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
+    for _ in range(50):
+        if os.path.exists(f"/tmp/.X11-unix/X{n}"):
+            break
+        time.sleep(0.1)
+    st = {"display": f":{n}", "size": f"{w}x{h}", "xvfb_pid": x.pid, "apps": [], "started": time.time()}
+    save_state(st)
+    dpi = int(a.opt("--dpi", "96"))
+    reg = [(r"HKCU\Control Panel\Desktop", "LogPixels", "REG_DWORD", str(dpi))]
+    if a.flag("--no-desktop"):
+        sh([wine_bin(), "reg", "delete", r"HKCU\Software\Wine\Explorer", "/v", "Desktop", "/f"],
+           st, check=False, timeout=60)
+    else:
+        # Every Wine process joins one virtual desktop that fills the X screen at 0,0, so
+        # windows get Wine-drawn Windows-style frames and winlist.exe can see all of them.
+        reg += [(r"HKCU\Software\Wine\Explorer", "Desktop", "REG_SZ", DESKTOP),
+                (r"HKCU\Software\Wine\Explorer\Desktops", DESKTOP, "REG_SZ", f"{w}x{h}")]
+    st["virtual_desktop"] = not a.flag("--no-desktop")
+    save_state(st)
+    for key, name, typ, val in reg:
+        sh([wine_bin(), "reg", "add", key, "/v", name, "/t", typ, "/d", val, "/f"], st, check=False, timeout=60)
+    if not a.flag("--no-font-fix"):
+        apply_fonts(st)
+    subprocess.Popen([wineserver_bin(), "-p"], env=env_for(st), stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    print(f"ok: session on {st['display']} size {st['size']} dpi {dpi}")
+
+
+def cmd_launch(a):
+    """launch EXE [ARGS..] [--cwd DIR] [--wait-window SEL] [--timeout S] [--debug CH]
+                             start an exe inside the virtual desktop; waits for its first window"""
+    st = need_state()
+    if not a.pos:
+        die("launch needs an exe path")
+    exe = Path(a.pos[0]).resolve()
+    if not exe.exists():
+        die(f"{exe} not found")
+    cwd = a.opt("--cwd", str(exe.parent))
+    debug = a.opt("--debug", None)
+    idx = len(st["apps"])
+    log = LOGS / f"app{idx}-{exe.stem}.log"
+    cmd = [wine_bin(), str(exe)] + a.pos[1:]
+    before = {w["hwnd"] for w in list_windows(st)}
+    p = subprocess.Popen(cmd, cwd=cwd, env=env_for(st, debug), stdout=open(log, "w"),
+                         stderr=subprocess.STDOUT, start_new_session=True)
+    st["apps"].append({"exe": str(exe), "pid": p.pid, "log": str(log), "started": time.time()})
+    save_state(st)
+    timeout = float(a.opt("--timeout", "20"))
+    sel = a.opt("--wait-window", None)
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        time.sleep(0.5)
+        if p.poll() is not None and not [w for w in list_windows(st) if w["pid"]]:
+            tail = log.read_text(errors="replace")[-2000:]
+            die(f"process exited with code {p.returncode} before showing a window. log tail:\n{tail}")
+        wins = list_windows(st)
+        new = [w for w in wins if w["hwnd"] not in before] if not sel else \
+              [w for w in wins if sel.lower() in w["title"].lower()]
+        if new:
+            time.sleep(float(a.opt("--settle", "0.7")))
+            for w in new:
+                print(f"window {w['hwnd']} {w['title']!r} at {w['x']},{w['y']} {w['w']}x{w['h']} "
+                      f"(client {w['cx']},{w['cy']} {w['cw']}x{w['ch']})")
+            print(f"ok: launched {exe.name} (log: {log})")
+            return
+    tail = log.read_text(errors="replace")[-2000:] if log.exists() else ""
+    die(f"no new window within {timeout}s. log tail:\n{tail}")
+
+
+def cmd_windows(a):
+    """windows [--all] [--json]   list top-level windows (rects are screen coords)"""
+    st = need_state()
+    ws = list_windows(st, a.flag("--all"))
+    if a.flag("--json"):
+        print(json.dumps(ws, indent=1))
+        return
+    for w in ws:
+        fg = "*" if w["foreground"] else " "
+        print(f"{fg} {w['hwnd']} pid={w['pid']} frame={w['x']},{w['y']},{w['w']}x{w['h']} "
+              f"client={w['cx']},{w['cy']},{w['cw']}x{w['ch']} class={w['class']} title={w['title']!r}")
+    if not ws:
+        print("(no visible windows)")
+
+
+def grab(st, out, crop=None, scale=None):
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["import", "-window", "root"]
+    if crop:
+        x, y, w, h = crop
+        cmd += ["-crop", f"{w}x{h}+{x}+{y}", "+repage"]
+    if scale:
+        cmd += ["-filter", "point", "-resize", f"{scale}%"]
+    cmd.append(str(out))
+    sh(cmd, st)
+    return out
+
+
+def cmd_shot(a):
+    """shot OUT.png [--window SEL] [--client] [--region X,Y,W,H] [--scale PCT]
+                             screenshot screen, a window (with frame) or its client area"""
+    st = need_state()
+    out = a.pos[0] if a.pos else str(HOME / "shots" / f"shot-{int(time.time()*1000)}.png")
+    crop = None
+    if a.opt("--region", None):
+        crop = tuple(int(v) for v in a.opt("--region").split(","))
+    elif a.opt("--window", None):
+        w = find_window(st, a.opt("--window"))
+        crop = (w["cx"], w["cy"], w["cw"], w["ch"]) if a.flag("--client") else (w["x"], w["y"], w["w"], w["h"])
+    if crop:
+        sw, shh = parse_size(st["size"])
+        x, y, cw, ch = crop
+        x2, y2 = min(sw, x + cw), min(shh, y + ch)
+        x, y = max(0, x), max(0, y)
+        crop = (x, y, max(1, x2 - x), max(1, y2 - y))
+    scale = a.opt("--scale", None)
+    p = grab(st, out, crop, scale)
+    print(f"ok: {p}" + (f" crop={crop}" if crop else ""))
+
+
+def xdo(st, *args):
+    sh(["xdotool"] + [str(x) for x in args], st)
+
+
+def cmd_move(a):
+    """move X Y [--window SEL] [--frame]     move mouse (coords relative to client area if --window)"""
+    st = need_state()
+    x, y = resolve_point(st, int(a.pos[0]), int(a.pos[1]), a.opt("--window", None), a.flag("--frame"))
+    xdo(st, "mousemove", x, y)
+    print(f"ok: mouse at {x},{y}")
+
+
+def cmd_click(a):
+    """click X Y [--window SEL] [--frame] [--right|--middle] [--double]
+                             click; with --window, X Y are relative to that window's client area"""
+    st = need_state()
+    x, y = resolve_point(st, int(a.pos[0]), int(a.pos[1]), a.opt("--window", None), a.flag("--frame"))
+    btn = 3 if a.flag("--right") else 2 if a.flag("--middle") else 1
+    xdo(st, "mousemove", x, y)
+    time.sleep(0.05)
+    xdo(st, "click", "--repeat", 2 if a.flag("--double") else 1, "--delay", 80, btn)
+    time.sleep(float(a.opt("--settle", "0.3")))
+    print(f"ok: clicked button {btn} at {x},{y}")
+
+
+def cmd_drag(a):
+    """drag X1 Y1 X2 Y2 [--window SEL] [--steps N] [--right]   press, move in steps, release"""
+    st = need_state()
+    sel = a.opt("--window", None)
+    x1, y1 = resolve_point(st, int(a.pos[0]), int(a.pos[1]), sel, a.flag("--frame"))
+    x2, y2 = resolve_point(st, int(a.pos[2]), int(a.pos[3]), sel, a.flag("--frame"))
+    btn = 3 if a.flag("--right") else 1
+    steps = int(a.opt("--steps", "10"))
+    xdo(st, "mousemove", x1, y1)
+    xdo(st, "mousedown", btn)
+    for i in range(1, steps + 1):
+        xdo(st, "mousemove", x1 + (x2 - x1) * i // steps, y1 + (y2 - y1) * i // steps)
+        time.sleep(0.02)
+    xdo(st, "mouseup", btn)
+    time.sleep(0.3)
+    print(f"ok: dragged {x1},{y1} -> {x2},{y2}")
+
+
+def cmd_scroll(a):
+    """scroll N [X Y] [--window SEL]         wheel: N>0 down, N<0 up"""
+    st = need_state()
+    n = int(a.pos[0])
+    if len(a.pos) >= 3:
+        x, y = resolve_point(st, int(a.pos[1]), int(a.pos[2]), a.opt("--window", None))
+        xdo(st, "mousemove", x, y)
+    xdo(st, "click", "--repeat", abs(n), "--delay", 40, 5 if n > 0 else 4)
+    time.sleep(0.3)
+    print(f"ok: scrolled {n}")
+
+
+def cmd_key(a):
+    """key KEY [KEY..] [--window SEL]        press keys, xdotool names: Return Escape Tab ctrl+s F5 alt+F4 a w space"""
+    st = need_state()
+    if a.opt("--window", None):
+        focus(st, a.opt("--window"))
+    for k in a.pos:
+        xdo(st, "key", "--delay", 50, k)
+    time.sleep(float(a.opt("--settle", "0.3")))
+    print(f"ok: keys {' '.join(a.pos)}")
+
+
+def cmd_hold(a):
+    """hold KEY[,KEY..] SECONDS [--window SEL]  hold keys down (games / GetAsyncKeyState), then release"""
+    st = need_state()
+    if a.opt("--window", None):
+        focus(st, a.opt("--window"))
+    keys = a.pos[0].split(",")
+    secs = float(a.pos[1]) if len(a.pos) > 1 else 0.5
+    for k in keys:
+        xdo(st, "keydown", k)
+    time.sleep(secs)
+    for k in reversed(keys):
+        xdo(st, "keyup", k)
+    time.sleep(0.1)
+    print(f"ok: held {'+'.join(keys)} for {secs}s")
+
+
+def cmd_keydown(a):
+    """keydown KEY / keyup KEY             raw press or release (pair them yourself)"""
+    st = need_state()
+    xdo(st, "keydown", a.pos[0])
+    print(f"ok: keydown {a.pos[0]}")
+
+
+def cmd_keyup(a):
+    st = need_state()
+    xdo(st, "keyup", a.pos[0])
+    print(f"ok: keyup {a.pos[0]}")
+
+
+def cmd_seq(a):
+    """seq 'STEP; STEP; ..' [--window SEL]    precisely timed input in ONE xdotool process (use for games)
+                             steps: down K | up K | tap K | sleep S | move X Y | click X Y [right] |
+                                    mdown [right] | mup [right] | type TEXT   (X Y client-relative w/ --window)"""
+    st = need_state()
+    sel = a.opt("--window", None)
+    ox = oy = 0
+    if sel:
+        w = focus(st, sel)
+        ox, oy = w["cx"], w["cy"]
+    cmd = []
+    for step in " ".join(a.pos).split(";"):
+        t = step.split()
+        if not t:
+            continue
+        op, rest = t[0].lower(), t[1:]
+        btn = "3" if "right" in rest else "1"
+        if op == "down":
+            cmd += ["keydown", rest[0]]
+        elif op == "up":
+            cmd += ["keyup", rest[0]]
+        elif op == "tap":
+            cmd += ["key", rest[0]]
+        elif op == "sleep":
+            cmd += ["sleep", rest[0]]
+        elif op == "move":
+            cmd += ["mousemove", str(ox + int(rest[0])), str(oy + int(rest[1]))]
+        elif op == "click":
+            cmd += ["mousemove", str(ox + int(rest[0])), str(oy + int(rest[1])), "click", btn]
+        elif op == "mdown":
+            cmd += ["mousedown", btn]
+        elif op == "mup":
+            cmd += ["mouseup", btn]
+        elif op == "type":
+            cmd += ["type", "--delay", "30", step.strip()[5:]]
+        else:
+            die(f"unknown seq step {step.strip()!r}")
+    t0 = time.time()
+    sh(["xdotool"] + cmd, st, timeout=600)
+    time.sleep(float(a.opt("--settle", "0.3")))
+    print(f"ok: seq done in {time.time() - t0:.2f}s")
+
+
+def cmd_type(a):
+    """type TEXT [--window SEL]               type text into the focused control"""
+    st = need_state()
+    if a.opt("--window", None):
+        focus(st, a.opt("--window"))
+    xdo(st, "type", "--delay", 30, " ".join(a.pos))
+    time.sleep(0.3)
+    print("ok: typed")
+
+
+def focus(st, sel):
+    w = find_window(st, sel)
+    if not w["foreground"]:
+        # click the title bar (safe spot) to activate it
+        xdo(st, "mousemove", w["x"] + w["w"] // 2, w["y"] + max(4, (w["cy"] - w["y"]) // 2))
+        xdo(st, "click", 1)
+        time.sleep(0.3)
+    return w
+
+
+def cmd_focus(a):
+    """focus SEL                              bring a window to the foreground (clicks its title bar)"""
+    st = need_state()
+    w = focus(st, a.pos[0])
+    print(f"ok: focused {w['title']!r}")
+
+
+def cmd_wait(a):
+    """wait SECONDS                           sleep"""
+    time.sleep(float(a.pos[0]))
+    print(f"ok: waited {a.pos[0]}s")
+
+
+def cmd_wait_window(a):
+    """wait-window SEL [--timeout S] [--gone] wait until a window appears (or disappears with --gone)"""
+    st = need_state()
+    sel, timeout, gone = a.pos[0], float(a.opt("--timeout", "15")), a.flag("--gone")
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        hit = [w for w in list_windows(st) if sel.lower() in w["title"].lower()]
+        if bool(hit) != gone:
+            print(f"ok: window {sel!r} {'gone' if gone else 'present'}")
+            return
+        time.sleep(0.4)
+    die(f"timeout waiting for window {sel!r}{' to close' if gone else ''}")
+
+
+def cmd_frames(a):
+    """frames OUTDIR [--count N] [--interval S] [--window SEL] [--client] [--sheet]
+                             capture N frames (animation); --sheet makes OUTDIR/sheet.png contact sheet"""
+    st = need_state()
+    outdir = Path(a.pos[0])
+    outdir.mkdir(parents=True, exist_ok=True)
+    n, iv = int(a.opt("--count", "8")), float(a.opt("--interval", "0.25"))
+    crop = None
+    if a.opt("--window", None):
+        w = find_window(st, a.opt("--window"))
+        crop = (w["cx"], w["cy"], w["cw"], w["ch"]) if a.flag("--client") else (w["x"], w["y"], w["w"], w["h"])
+    files = []
+    for i in range(n):
+        t = time.time()
+        files.append(str(grab(st, outdir / f"frame{i:03d}.png", crop)))
+        time.sleep(max(0, iv - (time.time() - t)))
+    print(f"ok: {n} frames in {outdir}")
+    if a.flag("--sheet"):
+        # Keep the sheet readable when an image viewer downscales it: 2 columns for wide
+        # frames (4 for small ones) and at most 1600 px wide overall.
+        fw = crop[2] if crop else parse_size(st["size"])[0]
+        cols = min(n, 4 if fw <= 400 else 2)
+        sheet = outdir / "sheet.png"
+        sh(["montage"] + files + ["-tile", f"{cols}x", "-geometry", "+4+4", "-background", "#808080",
+            "-label", "%f", str(sheet)], st, timeout=120)
+        sh(["mogrify", "-resize", "1600x>", str(sheet)], st, timeout=60)
+        print(f"ok: contact sheet {outdir / 'sheet.png'}")
+
+
+def cmd_record(a):
+    """record OUT.mp4 [--seconds S] [--fps N]  record the screen with ffmpeg"""
+    st = need_state()
+    secs, fps = a.opt("--seconds", "3"), a.opt("--fps", "15")
+    sh(["ffmpeg", "-y", "-loglevel", "error", "-f", "x11grab", "-framerate", fps, "-video_size", st["size"],
+        "-i", st["display"], "-t", secs, "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+        a.pos[0]], st, timeout=float(secs) + 60)
+    print(f"ok: {a.pos[0]}")
+
+
+def cmd_pixel(a):
+    """pixel X Y [--window SEL]               print the RGB color at a point (client coords with --window)"""
+    st = need_state()
+    x, y = resolve_point(st, int(a.pos[0]), int(a.pos[1]), a.opt("--window", None), a.flag("--frame"))
+    r = sh(["import", "-window", "root", "-crop", f"1x1+{x}+{y}", "-depth", "8", "txt:-"], st)
+    line = r.stdout.strip().splitlines()[-1]
+    hexc = line.split("#")[1][:6] if "#" in line else "?"
+    print(f"{x},{y} #{hexc}")
+
+
+def cmd_compare(a):
+    """compare A.png B.png [DIFF.png] [--fuzz PCT]   count differing pixels (exit 0 if identical)"""
+    fuzz = a.opt("--fuzz", "0")
+    diff = a.pos[2] if len(a.pos) > 2 else "null:"
+    r = subprocess.run(["compare", "-metric", "AE", "-fuzz", f"{fuzz}%", a.pos[0], a.pos[1], diff],
+                       capture_output=True, text=True)
+    n = r.stderr.strip().split()[0] if r.stderr.strip() else "?"
+    print(f"differing_pixels={n}" + (f" diff={diff}" if diff != "null:" else ""))
+    sys.exit(0 if n == "0" else 1)
+
+
+def cmd_logs(a):
+    """logs [N] [--tail LINES]                 show stdout/stderr of launched app N (default: last)"""
+    st = need_state()
+    if not st["apps"]:
+        die("nothing launched")
+    app = st["apps"][int(a.pos[0])] if a.pos else st["apps"][-1]
+    txt = Path(app["log"]).read_text(errors="replace").splitlines()
+    print("\n".join(txt[-int(a.opt("--tail", "60")):]))
+
+
+def cmd_close(a):
+    """close SEL [--force]                    send WM_CLOSE (alt+F4) to a window; --force kills all apps"""
+    st = need_state()
+    if a.flag("--force"):
+        kill_apps(st)
+        print("ok: killed apps")
+        return
+    focus(st, a.pos[0])
+    xdo(st, "key", "alt+F4")
+    time.sleep(0.5)
+    print("ok: sent alt+F4")
+
+
+def kill_apps(st):
+    sh([wineserver_bin(), "-k"], st, check=False)
+    for app in st.get("apps", []):
+        try:
+            os.killpg(app["pid"], signal.SIGKILL)
+        except OSError:
+            pass
+    st["apps"] = []
+    save_state(st)
+
+
+def cmd_status(a):
+    """status                                 show session state"""
+    st = load_state()
+    if not st or not pid_alive(st.get("xvfb_pid")):
+        print("no session")
+        return
+    print(f"display {st['display']} size {st['size']} prefix {PREFIX}")
+    for i, app in enumerate(st["apps"]):
+        print(f"  app{i}: {app['exe']} pid={app['pid']} alive={pid_alive(app['pid'])} log={app['log']}")
+
+
+def cmd_stop(a):
+    """stop                                   kill apps, wineserver and Xvfb"""
+    st = load_state()
+    if not st:
+        print("no session")
+        return
+    kill_apps(st)
+    sh([wineserver_bin(), "-k"], st, check=False)
+    try:
+        os.killpg(st["xvfb_pid"], signal.SIGTERM)
+    except OSError:
+        pass
+    STATE.unlink(missing_ok=True)
+    print("ok: stopped")
+
+
+def cmd_run(a):
+    """run EXE [ARGS..] [--script FILE | --steps 'cmd; cmd'] [--out DIR] [--size WxH] [--keep]
+                             one shot: start, launch, run steps, screenshot to OUT/final.png, stop"""
+    out = Path(a.opt("--out", "cwt-out"))
+    out.mkdir(parents=True, exist_ok=True)
+    stop_after = not a.flag("--keep")
+    st = load_state()
+    if not st or not pid_alive(st.get("xvfb_pid")):
+        cmd_start(Args(["--size", a.opt("--size", "1024x768"), "--dpi", a.opt("--dpi", "96")]))
+    try:
+        launch_args = list(a.pos)
+        for k in ("--cwd", "--wait-window", "--timeout", "--debug"):
+            if a.opt(k, None):
+                launch_args += [k, a.opt(k)]
+        cmd_launch(Args(launch_args))
+        steps = []
+        if a.opt("--script", None):
+            steps = [l.strip() for l in Path(a.opt("--script")).read_text().splitlines()]
+        elif a.opt("--steps", None):
+            steps = [s.strip() for s in a.opt("--steps").split(";")]
+        for s in steps:
+            if not s or s.startswith("#"):
+                continue
+            print(f"> {s}")
+            argv = shlex.split(s)
+            if argv[0] in ("shot", "frames", "record") and argv[1:2] and not argv[1].startswith("-"):
+                argv[1] = str(out / argv[1])
+            dispatch(argv)
+        grab(need_state(), out / "final.png")
+        print(f"ok: final screenshot {out / 'final.png'}")
+        app = need_state()["apps"][-1]
+        shutil.copy(app["log"], out / "app.log")
+    finally:
+        if stop_after:
+            cmd_stop(None)
+
+
+def px(st, x, y, sel):
+    x, y = resolve_point(st, x, y, sel)
+    r = sh(["import", "-window", "root", "-crop", f"1x1+{x}+{y}", "-depth", "8", "txt:-"], st)
+    line = r.stdout.strip().splitlines()[-1]
+    return line.split("#")[1][:6].upper() if "#" in line else "?"
+
+
+def cmd_selftest(a):
+    """selftest                               build examples/inputtest.cpp, check render + click + keys"""
+    gpp = shutil.which("x86_64-w64-mingw32-g++") or die("mingw g++ missing; run `cwt setup`")
+    exe = HOME / "inputtest.exe"
+    HOME.mkdir(parents=True, exist_ok=True)
+    subprocess.run([gpp, "-O2", "-static", "-mwindows", str(REPO / "examples" / "inputtest.cpp"),
+                    "-o", str(exe)], check=True)
+    fresh = not (load_state() and pid_alive(load_state().get("xvfb_pid")))
+    if fresh:
+        cmd_start(Args([]))
+    st = need_state()
+    W = "CWT Input Test"
+    results = []
+
+    def check(name, ok, detail=""):
+        results.append(ok)
+        print(f"{'PASS' if ok else 'FAIL'} {name} {detail}")
+
+    try:
+        cmd_launch(Args([str(exe), "--wait-window", W]))
+        w = find_window(st, W)
+        check("window size", (w["cw"], w["ch"]) == (400, 300), f"client {w['cw']}x{w['ch']}")
+        check("paint", px(st, 300, 250, W) == "FFFFFF", px(st, 300, 250, W))
+        cmd_click(Args(["200", "150", "--window", W]))
+        check("click", px(st, 200, 150, W) == "FF0000", px(st, 200, 150, W))
+        xdo(st, "keydown", "s"); time.sleep(0.3)
+        c = px(st, 95, 65, W)
+        check("GetAsyncKeyState hold", c == "00C800", c)
+        xdo(st, "keyup", "s"); time.sleep(0.3)
+        c = px(st, 95, 65, W)
+        check("key release", c == "DCDCDC", c)
+        out = HOME / "selftest.png"
+        grab(st, out, (w["x"], w["y"], w["w"], w["h"]))
+        print(f"screenshot: {out}")
+    finally:
+        if fresh:
+            cmd_stop(None)
+        else:
+            kill_apps(st)
+    print("selftest:", "OK" if all(results) else "FAILED")
+    sys.exit(0 if all(results) else 1)
+
+
+def cmd_help(a):
+    """help                                   this list"""
+    print(__doc__.strip().splitlines()[0] + "\n")
+    for name, fn in COMMANDS.items():
+        if fn.__doc__:
+            lines = fn.__doc__.strip("\n").splitlines()
+            print("  " + lines[0].strip())
+            for l in lines[1:]:
+                print("      " + l.strip())
+    print("\nSEL = title substring (case-insensitive) | class:NAME | hwnd:0x...")
+    print("Env: CWT_HOME (~/.cwt) CWT_PREFIX CWT_WINEDEBUG (-all) CWT_WINE")
+
+
+class Args:
+    def __init__(self, argv):
+        self.pos, self._opts, self._flags = [], {}, set()
+        i = 0
+        valued = {"--size", "--dpi", "--cwd", "--wait-window", "--timeout", "--debug", "--window",
+                  "--region", "--scale", "--steps", "--count", "--interval", "--seconds", "--fps",
+                  "--tail", "--fuzz", "--script", "--out", "--settle"}
+        while i < len(argv):
+            t = argv[i]
+            if t in valued and i + 1 < len(argv):
+                self._opts[t] = argv[i + 1]
+                i += 2
+            elif t.startswith("--") and t not in valued:
+                self._flags.add(t)
+                i += 1
+            else:
+                self.pos.append(t)
+                i += 1
+
+    def opt(self, k, default=None):
+        return self._opts.get(k, default)
+
+    def flag(self, k):
+        return k in self._flags
+
+
+COMMANDS = {
+    "setup": cmd_setup, "start": cmd_start, "launch": cmd_launch, "run": cmd_run,
+    "windows": cmd_windows, "shot": cmd_shot, "frames": cmd_frames, "record": cmd_record,
+    "click": cmd_click, "move": cmd_move, "drag": cmd_drag, "scroll": cmd_scroll,
+    "key": cmd_key, "hold": cmd_hold, "keydown": cmd_keydown, "keyup": cmd_keyup, "type": cmd_type, "seq": cmd_seq,
+    "focus": cmd_focus, "wait": cmd_wait, "wait-window": cmd_wait_window,
+    "pixel": cmd_pixel, "compare": cmd_compare, "logs": cmd_logs, "close": cmd_close,
+    "status": cmd_status, "selftest": cmd_selftest, "stop": cmd_stop, "help": cmd_help,
+}
+
+
+def dispatch(argv):
+    if not argv or argv[0] not in COMMANDS:
+        cmd_help(None)
+        sys.exit(2 if argv else 0)
+    COMMANDS[argv[0]](Args(argv[1:]))
+
+
+if __name__ == "__main__":
+    dispatch(sys.argv[1:])

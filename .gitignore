@@ -1,0 +1,4 @@
+cwt-out/
+*.exe
+*.res
+__pycache__/
